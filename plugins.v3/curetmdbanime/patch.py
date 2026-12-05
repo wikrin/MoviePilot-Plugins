@@ -205,8 +205,10 @@ class MonkeyPatchManager:
 
         self.patch(TMDb, "_build_url", new_build_url)
 
-        self.patch_requests()
-        self.patch_httpx_transport()
+        # 设置了`PROXY_HOST`或系统代理
+        if settings.PROXY:
+            self.patch_requests()
+            self.patch_httpx_transport()
 
     def patch_meta_enhancement(self, func):
         """
@@ -314,7 +316,7 @@ class MonkeyPatchManager:
             return StringUtils.md5_hash(f"{title}{desc}")
 
         # 优先尝试精确匹配（使用传入的描述，如果没有传则为 None/Empty）
-        key = _make_key(title, description)
+        key = _make_key(title, description or None)
         pubdate = self.cache_backend.get(key, region=self.CACHE_REGION)
 
         if pubdate:
