@@ -6,7 +6,7 @@
     "version": "3.1.2",
     "system_version": ">=3.1.5",
     "icon": "https://raw.githubusercontent.com/wikrin/MoviePilot-Plugins/main/icons/ctmdbanime.png",
-    "author": "Attente",
+    "author": "wikrin",
     "level": 1,
     "history": {
       "3.1.2": "- fix: [#53](https://github.com/wikrin/MoviePilot-Plugins/issues/55)\n- 支持配置分季参照源优先级\n- 更新CureTMDbAnime至 [v1.5.2](https://github.com/wikrin/CureTMDbAnime/releases/tag/v1.5.2)",
@@ -23,7 +23,7 @@
     "version": "3.0.0",
     "system_version": ">=3.0.0",
     "icon": "",
-    "author": "Attente",
+    "author": "wikrin",
     "level": 2,
     "history": {
       "3.0.0": "迁移至 V3 SDK 与模块布局"
@@ -36,7 +36,7 @@
     "version": "2.0.1",
     "system_version": ">=3.0.0",
     "icon": "https://raw.githubusercontent.com/wikrin/MoviePilot-Plugins/main/icons/calendar_a.png",
-    "author": "Attente",
+    "author": "wikrin",
     "level": 2,
     "history": {
       "2.0.1": "改用 Gist 原始文件地址，避免每次同步后订阅链接变化。完善 Gist 同步结果提示",
@@ -50,7 +50,7 @@
     "version": "2.3.0",
     "system_version": ">=3.0.0",
     "icon": "https://raw.githubusercontent.com/wikrin/MoviePilot-Plugins/main/icons/alter_1.png",
-    "author": "Attente",
+    "author": "wikrin",
     "level": 1,
     "history": {
       "2.3.0": "统一导航为全局配置 工作台 处理历史, 支持父子级展开折叠与响应式布局; 迁移至 @module-federation/vite; 补充功能文档",
