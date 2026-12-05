@@ -1205,8 +1205,35 @@
     min-inline-size: 0;
   }
 
-  .ct-setting-control--switch {
-    flex-basis: 50px;
+  /* 开关行按标题、控件、说明分区，长说明不会参与首行的宽度分配。 */
+  .ct-setting-row--switch {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 50px;
+    align-items: center;
+    row-gap: 3px;
+  }
+
+  .ct-setting-row--switch .ct-setting-copy {
+    display: contents;
+  }
+
+  .ct-setting-row--switch .ct-setting-copy strong {
+    grid-column: 1;
+    grid-row: 1;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ct-setting-row--switch .ct-setting-copy p {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ct-setting-row--switch .ct-setting-control--switch {
+    grid-column: 2;
+    grid-row: 1;
     inline-size: 50px;
     min-inline-size: 50px;
   }
