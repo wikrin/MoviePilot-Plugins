@@ -29,7 +29,7 @@ class CureTMDbAnime(_PluginBase):
     # 插件图标
     plugin_icon = "https://raw.githubusercontent.com/wikrin/MoviePilot-Plugins/main/icons/ctmdbanime.png"
     # 插件版本
-    plugin_version = "3.1.1"
+    plugin_version = "3.1.2"
     # 插件作者
     plugin_author = "Attente"
     # 作者主页
@@ -43,7 +43,7 @@ class CureTMDbAnime(_PluginBase):
     # 可执行文件
     binary_name = "curetmdbanime"
     # 可执行文件版本
-    binary_version = "1.5.1"
+    binary_version = "1.5.2"
 
     def __init__(self):
         """
