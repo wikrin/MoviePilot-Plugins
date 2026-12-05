@@ -17,6 +17,7 @@ class CureTMDbAnimeConfig(BaseModel):
     :param management_token: 外部服务管理令牌
     :param bangumi_api_url: 番剧 API 地址
     :param tvdb_api_url: TheTVDB API 地址
+    :param reference_priority: 分季参照源优先级，逗号分隔，CureTMDb 固定优先
     :param bangumi_use_proxy: 是否通过代理访问番剧 API
     :param enable_correction: 是否启用元数据修正功能
     :param assume_season_by_window: 是否启用按播出窗口推测季号功能
@@ -35,6 +36,7 @@ class CureTMDbAnimeConfig(BaseModel):
     management_token: str = ""
     bangumi_api_url: str = "https://api.bgm.tv"
     tvdb_api_url: str = "https://api4.thetvdb.com/v4"
+    reference_priority: str = "tvdb,bangumi"
     bangumi_use_proxy: bool = True
     enable_correction: bool = True
     assume_season_by_window: bool = False
@@ -43,6 +45,19 @@ class CureTMDbAnimeConfig(BaseModel):
     source: str | None = "https://raw.githubusercontent.com/wikrin/CureTMDb/main/tv.json"
     port: int = Field(default=8632, ge=1024, le=65535)
     history_max_records: int = Field(default=10000, ge=100, le=100000)
+
+    @field_validator("reference_priority")
+    @classmethod
+    def validate_reference_priority(cls, value: str) -> str:
+        """与上游保持一致：空值使用默认顺序，拒绝未知、重复或空来源。"""
+        if not value.strip():
+            return "tvdb,bangumi"
+        references = [item.strip().lower() for item in value.split(",")]
+        if any(item not in {"tvdb", "bangumi"} for item in references):
+            raise ValueError("分季参照源仅支持 tvdb、bangumi，且不能包含空项；CureTMDb 固定优先")
+        if len(references) != len(set(references)):
+            raise ValueError("分季参照源不能重复")
+        return ",".join(references)
 
     @field_validator("external_url")
     @classmethod

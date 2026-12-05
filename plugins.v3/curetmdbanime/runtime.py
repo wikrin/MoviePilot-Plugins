@@ -518,6 +518,8 @@ class ServiceController:
             str(cfg.port),
             "--data-dir",
             str(self.directory),
+            "--reference-priority",
+            cfg.reference_priority,
         ]
         bangumi_url = (
             self._base_url(settings.BANGUMI_API_DOMAIN) if settings.BANGUMI_PROXY_ENABLE else ""

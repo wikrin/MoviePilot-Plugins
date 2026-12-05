@@ -7,6 +7,7 @@ export interface Config {
   management_token: string
   bangumi_api_url: string
   tvdb_api_url: string
+  reference_priority: 'tvdb,bangumi' | 'bangumi,tvdb' | 'tvdb' | 'bangumi'
   bangumi_use_proxy: boolean
   enable_correction: boolean
   assume_season_by_window: boolean
@@ -23,6 +24,7 @@ export const defaults: Config = {
   management_token: '',
   bangumi_api_url: 'https://api.bgm.tv',
   tvdb_api_url: 'https://api4.thetvdb.com/v4',
+  reference_priority: 'tvdb,bangumi',
   bangumi_use_proxy: true,
   enable_correction: true,
   assume_season_by_window: false,

@@ -235,6 +235,24 @@ async function save() {
                     :rules="[integer(1024, 65535)]"
                   />
                 </SettingRow>
+                <SettingRow
+                  title="分季参照源优先级"
+                  description="对应 REFERENCE_PRIORITY。CureTMDb 固定最先执行，随后按所选顺序查询参照源，最后回退到 TMDB 原始数据。"
+                >
+                  <v-select
+                    v-model="config.reference_priority"
+                    :items="[
+                      { title: 'TVDB → Bangumi', value: 'tvdb,bangumi' },
+                      { title: 'Bangumi → TVDB', value: 'bangumi,tvdb' },
+                      { title: '仅 TVDB', value: 'tvdb' },
+                      { title: '仅 Bangumi', value: 'bangumi' },
+                    ]"
+                    hide-details
+                    density="compact"
+                    variant="outlined"
+                    aria-label="分季参照源优先级"
+                  />
+                </SettingRow>
                 <SettingRow title="TVDB API 地址" description="TVDB API 服务入口地址。">
                   <v-text-field
                     v-model="config.tvdb_api_url"
