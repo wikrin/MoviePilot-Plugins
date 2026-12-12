@@ -16,7 +16,9 @@
 
 在仓库根目录运行 `bash finalize-dist.sh build frontend.v3/torrentformatter`，构建结果会发布到 `plugins.v3/torrentformatter/dist`。新运行时需要完整的 `assets` 目录，不能再按 OriginJS 的 `__federation_*` 文件名前缀裁剪资源。
 
-独立开发壳支持 `?remote=<remoteEntry URL>` 加载构建产物，可结合 `&view=config` 验证 Config 入口；默认验证 Page 入口。
+在 `frontend.v3/torrentformatter` 中运行 `yarn dev` 启动独立开发壳；`yarn build:demo` 构建到 `dist-demo/`，再用 `yarn preview` 预览。独立页面包含自身所需的 Vue、Vuetify 和样式，不启用模块联邦；`yarn build` 只生成供宿主加载的联邦资源，不包含演示页面和演示 API。
+
+独立开发壳支持 `?remote=<remoteEntry URL>` 加载构建产物，提供宿主 Vue、Vuetify 及样式共享，可结合 `&view=config` 验证 Config 入口；默认验证 Page 入口。
 
 选择一个下载器中的种子，核对媒体信息和本次规则，通过目录树/差异清单预览后明确确认执行。手动工作台不依赖事件或定时任务开关。
 

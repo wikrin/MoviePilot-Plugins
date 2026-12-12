@@ -27,3 +27,18 @@ https://github.com/wikrin/MoviePilot-Plugins/
 > - 拦截距`上次发送`不足`设定时间`的`重复消息`
 > - 支持使用不同 `模板` 发往不同 `消息渠道`
 > - 详细说明请查看 [README](https://github.com/wikrin/MoviePilot-Plugins/tree/main/frontend.v2/notifyext)
+
+## v3 联邦前端构建
+
+`frontend.v3/curetmdbanime`、`frontend.v3/subscribecal`、`frontend.v3/torrentformatter` 的演示与联邦发布分别构建。在对应前端目录执行：
+
+| 命令 | 用途 |
+| --- | --- |
+| `yarn dev` | 启动独立开发页，不启用模块联邦 |
+| `yarn build:demo` | 构建独立页面到 `dist-demo/`，保留页面所需的 Vue、Vuetify 和样式 |
+| `yarn preview` | 预览 `dist-demo/` |
+| `yarn build` | 只构建联邦入口、暴露组件及其依赖到 `dist/`，共享依赖由宿主提供 |
+
+CureTMDbAnime 的独立页目前仍为使用提示，实际配置组件需通过宿主加载。
+
+在仓库根目录执行 `bash finalize-dist.sh build frontend.v3/<插件目录>` 发布到对应的 `plugins.v3/<插件目录>/dist/`，不会发布 `dist-demo/`。联邦发布仍需保留完整的 `assets/`，不能按 `index-*` 或旧联邦前缀裁剪文件。
