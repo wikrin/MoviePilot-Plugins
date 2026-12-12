@@ -1,11 +1,50 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { federation } from '@module-federation/vite'
+import { readFile } from 'node:fs/promises'
+
+// Local posters for the development preview's simulated image-proxy endpoint.
+// This middleware is never included in federated components or production assets.
+const previewPosters = new Set([
+  'severance',
+  'silo',
+  'slow-horses',
+  'bear',
+  'andor',
+  'last-of-us',
+  'dark',
+  'stranger-things',
+])
+const previewImages = {
+  name: 'subscribecal-preview-images',
+  configureServer(server) {
+    server.middlewares.use(async (request, response, next) => {
+      const url = new URL(request.url || '/', 'http://localhost')
+      const image = url.searchParams.get('url') || ''
+      if (!url.pathname.endsWith('/system/cache/image') || !image.startsWith('preview://')) return next()
+      const name = image.slice('preview://'.length)
+      if (!previewPosters.has(name)) {
+        response.statusCode = 404
+        response.end()
+        return
+      }
+      try {
+        const data = await readFile(new URL(`../../design/broadcast-multi-show/assets/${name}.jpg`, import.meta.url))
+        response.setHeader('Content-Type', 'image/jpeg')
+        response.end(data)
+      } catch {
+        response.statusCode = 404
+        response.end()
+      }
+    })
+  },
+}
 
 export default defineConfig(({ command }) => ({
   // Plugin files may be served below any host/API prefix.
   base: './',
   plugins: [
+    previewImages,
     vue(),
     federation({
       name: 'SubscribeCal',
