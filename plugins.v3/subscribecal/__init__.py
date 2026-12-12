@@ -42,7 +42,7 @@ class CalendarInfo:
     :param episode_type: 集状态
     :param title: 标题(季/电影)
     :param name: 集标题
-    :param id: unique ID
+    :param id: 唯一标识
     :param overview: 集简介
     :param runtime: 时长
     :param season_number: 季号
@@ -60,7 +60,7 @@ class CalendarInfo:
     title: str | None = None
     # 集标题
     name: str | None = None
-    # unique ID
+    # 唯一标识
     id: int | None = None
     # 集简介
     overview: str | None = None
@@ -76,11 +76,12 @@ class CalendarInfo:
         if self.air_date is None:
             self.air_date = self.release_date
 
-    def utc_airdate(self, dalay_minutes: float) -> str:
-        """utc时间"""
+    def format_utc_air_datetime(self, offset_minutes: float | None) -> str:
+        """将播出日期加上分钟偏移，格式化为 ICS 使用的 UTC 日期时间。"""
         return (
             TZ.localize(
-                datetime.datetime.strptime(self.air_date, "%Y-%m-%d") + datetime.timedelta(minutes=dalay_minutes or 0)
+                datetime.datetime.strptime(self.air_date, "%Y-%m-%d")
+                + datetime.timedelta(minutes=offset_minutes or 0)
             )
             .astimezone(pytz.utc)
             .strftime("%Y%m%dT%H%M%SZ")
@@ -248,7 +249,7 @@ class TimeLineItem(BaseModel):
     :param episode: 集号
     :param poster: 海报
     :param backdrop: 背景图
-    :param vote: 评分，float
+    :param vote: 评分，浮点数
     :param state: 状态：N-新建 R-订阅中 P-待定 S-暂停
     """
 
@@ -278,7 +279,7 @@ class TimeLineItem(BaseModel):
     poster: str | None = None
     # 背景图
     backdrop: str | None = None
-    # 评分，float
+    # 评分，浮点数
     vote: float = 0.0
     # 状态：N-新建 R-订阅中 P-待定 S-暂停
     state: str | None = None
@@ -374,7 +375,7 @@ class SubscribeCal(_PluginBase):
 
     # 私有属性
     _scheduler = None
-    _search_sub_region = "plugin.subscribecal.search_sub"
+    _calendar_info_region = "plugin.subscribecal.calendar_info"
 
     def __init__(self):
         super().__init__()
@@ -390,7 +391,9 @@ class SubscribeCal(_PluginBase):
 
     def load_config(self, config: dict):
         """加载配置"""
-        self.config = SubscribeCalConfig(**{**self.config.model_dump(), **(config or {})})
+        self.config = SubscribeCalConfig(
+            **{**self.config.model_dump(), **(config or {})}
+        )
 
     def schedule_once(self):
         """调度一次性任务"""
@@ -399,7 +402,8 @@ class SubscribeCal(_PluginBase):
         self._scheduler.add_job(
             func=self.full_update,
             trigger="date",
-            run_date=datetime.datetime.now(tz=pytz.timezone(settings.TZ)) + datetime.timedelta(seconds=3),
+            run_date=datetime.datetime.now(tz=pytz.timezone(settings.TZ))
+            + datetime.timedelta(seconds=3),
         )
         self._scheduler.start()
 
@@ -423,7 +427,11 @@ class SubscribeCal(_PluginBase):
         注册插件公共服务
         """
         if self.config.enabled:
-            trigger = CronTrigger.from_crontab(self.config.cron) if self.config.cron else "interval"
+            trigger = (
+                CronTrigger.from_crontab(self.config.cron)
+                if self.config.cron
+                else "interval"
+            )
             kwargs = {"hours": 12} if not self.config.cron else {}
             return [
                 {
@@ -450,7 +458,7 @@ class SubscribeCal(_PluginBase):
         return [
             {
                 "path": "/subscribe",
-                "endpoint": self.get_ics,
+                "endpoint": self.get_calendar_subscription,
                 "methods": ["GET"],
                 "auth": "apikey",
                 "summary": "订阅日历",
@@ -488,7 +496,7 @@ class SubscribeCal(_PluginBase):
             },
             {
                 "path": "/config/status",
-                "endpoint": self.get_config_status,
+                "endpoint": self.stream_config_status,
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "查询订阅日历配置状态",
@@ -535,7 +543,9 @@ class SubscribeCal(_PluginBase):
     def get_state(self):
         return self.config.enabled
 
-    def get_dashboard(self, key: str, **kwargs) -> tuple[dict[str, Any], dict[str, Any], list[dict] | None] | None:
+    def get_dashboard(
+        self, key: str, **kwargs
+    ) -> tuple[dict[str, Any], dict[str, Any], list[dict] | None] | None:
         """
         获取插件仪表盘页面，需要返回：1、仪表板col配置字典；2、全局配置（布局、自动刷新等）；3、仪表板页面元素配置含数据json（vuetify）或 None（vue模式）
         """
@@ -550,7 +560,9 @@ class SubscribeCal(_PluginBase):
             None,
         )
 
-    def iter_ics_content(self, calevent: dict[str, CalendarEvent] | None = None) -> Iterator[str]:
+    def iter_ics_content(
+        self, calevent: dict[str, CalendarEvent] | None = None
+    ) -> Iterator[str]:
         """
         逐段生成 ICS 内容，避免下载时构造完整字符串。
 
@@ -559,7 +571,7 @@ class SubscribeCal(_PluginBase):
         """
         yield CalendarEvent.ics_header(self.config.calname)
         if calevent is None:
-            calevent = self.get_events(self.keys)
+            calevent = self.get_or_refresh_events(self.keys)
         for event in calevent.values():
             yield f"{event.to_ics()}\n"
         yield "END:VCALENDAR"
@@ -570,10 +582,12 @@ class SubscribeCal(_PluginBase):
         """
         return "".join(self.iter_ics_content(calevent))
 
-    def get_ics(self):
-        """获取ics内容"""
-        _events = self.get_events(self.keys)
-        return Response(content=self.generate_ics_content(_events), media_type="text/calendar")
+    def get_calendar_subscription(self) -> Response:
+        """返回供日历客户端订阅的 ICS 响应。"""
+        _events = self.get_or_refresh_events(self.keys)
+        return Response(
+            content=self.generate_ics_content(_events), media_type="text/calendar"
+        )
 
     def download_ics(self) -> responses.StreamingResponse:
         """获取ics内容"""
@@ -609,7 +623,9 @@ class SubscribeCal(_PluginBase):
             user_response = client.get_res(f"{GITHUB_API_URL}/user")
             if not user_response or user_response.status_code != 200:
                 status_code = user_response.status_code if user_response else "无响应"
-                logger.warning(f"订阅日历 Gist 检查失败：GitHub 用户接口返回 {status_code}")
+                logger.warning(
+                    f"订阅日历 Gist 检查失败：GitHub 用户接口返回 {status_code}"
+                )
                 return (
                     None,
                     None,
@@ -624,11 +640,15 @@ class SubscribeCal(_PluginBase):
                 return None, None, False, False, "GitHub 未返回当前 Token 的用户信息。"
 
             granted_scopes = {
-                scope.strip() for scope in user_response.headers.get("X-OAuth-Scopes", "").split(",") if scope.strip()
+                scope.strip()
+                for scope in user_response.headers.get("X-OAuth-Scopes", "").split(",")
+                if scope.strip()
             }
             gist_permission = "gist" in granted_scopes if granted_scopes else None
             if gist_permission is False:
-                logger.warning(f"订阅日历 Gist 检查失败：GitHub 用户 {login} 的 Token 缺少 gist 权限")
+                logger.warning(
+                    f"订阅日历 Gist 检查失败：GitHub 用户 {login} 的 Token 缺少 gist 权限"
+                )
                 return (
                     client,
                     login,
@@ -639,10 +659,16 @@ class SubscribeCal(_PluginBase):
 
             gist_bound = not self.config.gist_id
             if self.config.gist_id:
-                existing_response = client.get_res(f"{GITHUB_API_URL}/gists/{self.config.gist_id}")
+                existing_response = client.get_res(
+                    f"{GITHUB_API_URL}/gists/{self.config.gist_id}"
+                )
                 if not existing_response or existing_response.status_code != 200:
-                    status_code = existing_response.status_code if existing_response else "无响应"
-                    logger.warning(f"订阅日历 Gist 检查失败：读取已绑定 Gist 返回 {status_code}")
+                    status_code = (
+                        existing_response.status_code if existing_response else "无响应"
+                    )
+                    logger.warning(
+                        f"订阅日历 Gist 检查失败：读取已绑定 Gist 返回 {status_code}"
+                    )
                     return (
                         client,
                         login,
@@ -653,7 +679,9 @@ class SubscribeCal(_PluginBase):
                 existing_gist = existing_response.json()
                 owner = (existing_gist.get("owner") or {}).get("login")
                 if owner != login:
-                    logger.warning(f"订阅日历 Gist 检查失败：已绑定 Gist 与当前用户 {login} 不匹配")
+                    logger.warning(
+                        f"订阅日历 Gist 检查失败：已绑定 Gist 与当前用户 {login} 不匹配"
+                    )
                     return (
                         client,
                         login,
@@ -662,7 +690,9 @@ class SubscribeCal(_PluginBase):
                         "已绑定的 Gist 不属于当前 GitHub Token 用户。",
                     )
                 if existing_gist.get("public") is not False:
-                    logger.warning("订阅日历 Gist 检查失败：已绑定 Gist 不是 Secret 状态")
+                    logger.warning(
+                        "订阅日历 Gist 检查失败：已绑定 Gist 不是 Secret 状态"
+                    )
                     return (
                         client,
                         login,
@@ -673,7 +703,9 @@ class SubscribeCal(_PluginBase):
                 gist_bound = True
 
             if gist_permission is None:
-                logger.info(f"订阅日历 Gist 权限无法预检：GitHub 用户 {login}，已绑定 Gist={gist_bound}")
+                logger.info(
+                    f"订阅日历 Gist 权限无法预检：GitHub 用户 {login}，已绑定 Gist={gist_bound}"
+                )
                 return (
                     client,
                     login,
@@ -681,7 +713,9 @@ class SubscribeCal(_PluginBase):
                     gist_bound,
                     "Token 有效，但无法预检其 Gist 写权限；请改用包含 gist scope 的 Token。",
                 )
-            logger.info(f"订阅日历 Gist 权限检查通过：GitHub 用户 {login}，已绑定 Gist={gist_bound}")
+            logger.info(
+                f"订阅日历 Gist 权限检查通过：GitHub 用户 {login}，已绑定 Gist={gist_bound}"
+            )
             return (
                 client,
                 login,
@@ -693,7 +727,9 @@ class SubscribeCal(_PluginBase):
             logger.error(f"检查 GitHub Gist 权限失败：{error!s}")
             return None, None, False, False, "暂时无法检查 GitHub Token 和 Gist 权限。"
 
-    def iter_config_status(self, domain: str | None = None, check_gist: bool | None = None) -> Iterator[str]:
+    def iter_config_status(
+        self, domain: str | None = None, check_gist: bool | None = None
+    ) -> Iterator[str]:
         """
         先输出公网订阅地址，再输出 Gist 网络检查结果。
 
@@ -728,7 +764,7 @@ class SubscribeCal(_PluginBase):
         )
         yield f'{{"type":"gist","data":{gist_status.model_dump_json()}}}\n'
 
-    def get_config_status(
+    def stream_config_status(
         self,
         domain: str | None = None,
         check_gist: bool | None = None,
@@ -754,7 +790,9 @@ class SubscribeCal(_PluginBase):
 
         :return: 是否同步成功及可订阅的 ICS 地址
         """
-        client, login, gist_permission, gist_bound, message = self._github_gist_context()
+        client, login, gist_permission, gist_bound, message = (
+            self._github_gist_context()
+        )
         if gist_permission is False:
             logger.warning(f"订阅日历 Gist 同步已取消：{message}")
             return ApiResponse(success=False, message=message)
@@ -788,7 +826,9 @@ class SubscribeCal(_PluginBase):
                 status_code = response.status_code if response else "无响应"
                 logger.warning(f"GitHub Gist {action}失败：接口返回 {status_code}")
                 if response and response.status_code == 403:
-                    message = "GitHub Token 没有创建或更新 Gist 的权限，请检查 gist 权限。"
+                    message = (
+                        "GitHub Token 没有创建或更新 Gist 的权限，请检查 gist 权限。"
+                    )
                 else:
                     message = "GitHub Gist 同步失败，请检查 Token 权限及网络连接。"
                 return ApiResponse(success=False, message=message)
@@ -801,9 +841,7 @@ class SubscribeCal(_PluginBase):
                     message="GitHub 返回的 Gist 不是 Secret 状态，已停止保存订阅地址。",
                 )
             self.config.gist_id = gist_data["id"]
-            self.config.gist_url = (
-                f"https://gist.githubusercontent.com/{login}/{self.config.gist_id}/raw/{gist_filename}"
-            )
+            self.config.gist_url = f"https://gist.githubusercontent.com/{login}/{self.config.gist_id}/raw/{gist_filename}"
             self.__update_config()
             logger.info(
                 f"订阅日历已同步到 GitHub Secret Gist：用户 {login}，Gist {self.config.gist_id}，事件数 {len(events)}"
@@ -827,7 +865,7 @@ class SubscribeCal(_PluginBase):
         # 获取订阅
         subs = SubscribeOper().list()
         logger.info(f"订阅日历开始全量更新：订阅数 {len(subs)}，缓存模式={cache}")
-        # 暂存key
+        # 暂存键
         _tmp_keys = []
         skipped_best_version = 0
         skipped_non_tmdb = 0
@@ -842,11 +880,11 @@ class SubscribeCal(_PluginBase):
             if sub.media_source != MediaSource.TMDB.value:
                 skipped_non_tmdb += 1
                 continue
-            _info = self.search_sub(sub=sub, cache=cache)
+            _info = self.fetch_calendar_info(sub=sub, cache=cache)
             if not _info:
                 skipped_missing_info += 1
                 continue
-            key = self.media_process(sub, _info)
+            key = self.update_subscription_events(sub, _info)
             if key is None:
                 skipped_missing_key += 1
                 continue
@@ -876,8 +914,8 @@ class SubscribeCal(_PluginBase):
         subscribe_id = event.event_data.get("subscribe_id")
         logger.info(f"订阅日历收到新增订阅事件：订阅 ID {subscribe_id}")
         if sub := SubscribeOper().get(subscribe_id):
-            _info = self.search_sub(sub=sub, cache=False)
-            key = self.media_process(sub, _info)
+            _info = self.fetch_calendar_info(sub=sub, cache=False)
+            key = self.update_subscription_events(sub, _info)
             if key is None:
                 logger.warning(f"新增订阅 {sub.name} ({sub.year}) 未生成日历事件")
                 return
@@ -891,9 +929,14 @@ class SubscribeCal(_PluginBase):
         else:
             logger.warning(f"订阅日历未找到新增订阅记录：订阅 ID {subscribe_id}")
 
-    def search_sub(self, sub: Subscribe, cache: bool = True) -> list[CalendarInfo] | None:
-        """搜索订阅"""
-        cache_params = {"key": self.get_sub_key(sub), "region": self._search_sub_region}
+    def fetch_calendar_info(
+        self, sub: Subscribe, cache: bool = True
+    ) -> list[CalendarInfo] | None:
+        """获取订阅对应的电影上映或剧集播出信息，按需复用缓存。"""
+        cache_params = {
+            "key": self.get_sub_key(sub),
+            "region": self._calendar_info_region,
+        }
         info = None
         if cache and result_cache and result_cache.exists(**cache_params):
             info = result_cache.get(**cache_params)
@@ -904,7 +947,9 @@ class SubscribeCal(_PluginBase):
             )
             with fresh(not cache):
                 if sub.episode_group and (
-                    result := TmdbApi().get_tv_group_detail(group_id=sub.episode_group, season=sub.season)
+                    result := TmdbApi().get_tv_group_detail(
+                        group_id=sub.episode_group, season=sub.season
+                    )
                 ):
                     # 将剧集组中季号更新为当前季
                     list(
@@ -920,19 +965,27 @@ class SubscribeCal(_PluginBase):
                         season=sub.season,
                     )
             if result:
-                info = [CalendarInfo(**info) for info in result.get("episodes", [result])]
+                info = [
+                    CalendarInfo(**info) for info in result.get("episodes", [result])
+                ]
         if info:
             result_cache.set(value=info, **cache_params)
-            logger.debug(f"{sub.name} ({sub.year}) 获取到 {len(info)} 条媒体信息并已缓存")
+            logger.debug(
+                f"{sub.name} ({sub.year}) 获取到 {len(info)} 条媒体信息并已缓存"
+            )
         else:
             logger.warning(f"{sub.name} ({sub.year}) 未获取到媒体信息")
         return info
 
-    def media_process(self, sub: Subscribe, cal_info: list[CalendarInfo]) -> str | None:
+    def update_subscription_events(
+        self, sub: Subscribe, cal_info: list[CalendarInfo]
+    ) -> str | None:
         """
-        :param: Subscribe对象
-        :param cal_info: TMDB剧集播出时间
-        :return: key, List[CalendarEvent]
+        生成并保存订阅日历事件。
+
+        :param sub: 订阅对象
+        :param cal_info: TMDB 剧集或电影播出信息
+        :return: 日历事件存储键；没有媒体信息时返回 None
         """
         if not cal_info:
             logger.warning(f"{sub.name} ({sub.year}) 没有媒体信息，跳过日历事件处理")
@@ -941,7 +994,7 @@ class SubscribeCal(_PluginBase):
         _key = self.get_sub_key(sub)
         # 剧集播出时间
         minutes = (
-            self.generate_average_time(sub, cal_info)
+            self.estimate_airtime_offset_minutes(sub, cal_info)
             if self.config.calc_time and sub.type == MediaType.TV.value
             else None
         )
@@ -967,22 +1020,26 @@ class SubscribeCal(_PluginBase):
             # 全天事件
             if minutes is not None:
                 if runtime:
-                    # start - airdatetime
-                    dtend = epinfo.utc_airdate(minutes + runtime)
+                    # 起始时间加上剧集时长
+                    dtend = epinfo.format_utc_air_datetime(minutes + runtime)
                 else:
-                    # start - 23:59
-                    dtend = epinfo.utc_airdate(-minutes % 1440 + minutes - 1)
+                    # 从起始时间到当天 23:59
+                    dtend = epinfo.format_utc_air_datetime(
+                        -minutes % 1440 + minutes - 1
+                    )
             else:
                 # 0:00 - 23:59
-                dtend = epinfo.utc_airdate(1440 - 1)
+                dtend = epinfo.format_utc_air_datetime(1440 - 1)
             cal.summary = title
-            cal.dtstart = epinfo.utc_airdate(minutes)
+            cal.dtstart = epinfo.format_utc_air_datetime(minutes)
             cal.dtend = dtend
             cal.season = epinfo.season_number
             cal.episode = epinfo.episode_number
             event_data[str(epinfo.id)] = cal
         # 保存事件数据
-        self.save_data(key=_key, value={k: v.model_dump() for k, v in event_data.items()})
+        self.save_data(
+            key=_key, value={k: v.model_dump() for k, v in event_data.items()}
+        )
         logger.info(
             f"{title_year} 日历事件处理完成：写入 {total_episodes - skipped_missing_air_date} 条，"
             f"跳过无播出日期 {skipped_missing_air_date} 条"
@@ -1014,7 +1071,9 @@ class SubscribeCal(_PluginBase):
     @staticmethod
     def compute_median_runtime(cal_items: list[CalendarInfo]):
         try:
-            return statistics.median([item.runtime for item in cal_items if item.runtime])
+            return statistics.median(
+                [item.runtime for item in cal_items if item.runtime]
+            )
         except Exception as e:
             logger.error(f"获取剧集时长中位数失败: {e}")
             return None
@@ -1039,7 +1098,10 @@ class SubscribeCal(_PluginBase):
         :return: 包含日期字符串的集合，如 {'2025-04-04', '2025-04-05', '2025-04-06'}
         """
         today = datetime.date.today()
-        date_list = [(today + datetime.timedelta(days=i)) for i in range(-before_days, after_days + 1)]
+        date_list = [
+            (today + datetime.timedelta(days=i))
+            for i in range(-before_days, after_days + 1)
+        ]
         return {str(date) for date in date_list}
 
     def save_events(self, value: dict[str, dict[str, CalendarEvent]]):
@@ -1054,7 +1116,10 @@ class SubscribeCal(_PluginBase):
         _data = self.get_data(key=key) or {}
         return {k: CalendarEvent.model_validate(v) for k, v in _data.items()}
 
-    def get_events(self, keys: list | None = None) -> dict[str, CalendarEvent]:
+    def get_or_refresh_events(
+        self, keys: list | None = None
+    ) -> dict[str, CalendarEvent]:
+        """读取指定键的事件；未提供有效键列表时先全量更新日历。"""
         events: dict[str, CalendarEvent] = {}
         if not keys:
             self.full_update(cache=True)
@@ -1063,15 +1128,20 @@ class SubscribeCal(_PluginBase):
             events.update(self.get_event_data(key=key))
         return events
 
-    def generate_average_time(self, sub: Subscribe, cal_info: list[CalendarInfo]) -> float:
+    def estimate_airtime_offset_minutes(
+        self, sub: Subscribe, cal_info: list[CalendarInfo]
+    ) -> float | None:
         """
-        计算剧集播放时间
-        :param sub: Subscribe对象
-        :param cal_info: TMDB剧集播出时间
-        :return: float (分钟)
+        根据订阅下载记录估算相对播出日期的时间偏移。
+
+        :param sub: 订阅对象
+        :param cal_info: TMDB 剧集播出信息
+        :return: 时间偏移分钟数；没有可用样本时返回 None
         """
 
-        def verify_downloadhis_note(note: dict[str, str], source: str = "Subscribe") -> bool:
+        def verify_downloadhis_note(
+            note: dict[str, str], source: str = "Subscribe"
+        ) -> bool:
             """
             验证下载记录note是否符合预期
             """
@@ -1127,10 +1197,16 @@ class SubscribeCal(_PluginBase):
             else:
                 # 数据波动较大时，使用加权平均
                 weights = [
-                    1.0 - (abs(x - statistics.median(best_cluster)) / (max(best_cluster) - min(best_cluster)))
+                    1.0
+                    - (
+                        abs(x - statistics.median(best_cluster))
+                        / (max(best_cluster) - min(best_cluster))
+                    )
                     for x in best_cluster
                 ]
-                result = sum(x * w for x, w in zip(best_cluster, weights)) / sum(weights)
+                result = sum(x * w for x, w in zip(best_cluster, weights)) / sum(
+                    weights
+                )
                 method = "密集区间加权平均"
 
             logger.info(
@@ -1163,8 +1239,12 @@ class SubscribeCal(_PluginBase):
             # 将订阅日期字符串转为datetime对象
             sub_date = datetime.datetime.strptime(sub.date, "%Y-%m-%d %H:%M:%S")
             for history in histories:
-                history_date = datetime.datetime.strptime(history.date, "%Y-%m-%d %H:%M:%S")
-                if not (history_date - sub_date).total_seconds() < 60 * 10:  # 排除订阅添加后的首次更新
+                history_date = datetime.datetime.strptime(
+                    history.date, "%Y-%m-%d %H:%M:%S"
+                )
+                if (
+                    not (history_date - sub_date).total_seconds() < 60 * 10
+                ):  # 排除订阅添加后的首次更新
                     eps = history.episodes.split("-")
                     episodes = range(int(eps[0][1:]), int(eps[-1][1:]) + 1)
                     for ep in episodes:
@@ -1180,7 +1260,9 @@ class SubscribeCal(_PluginBase):
                     if prev_value is not None and current_value > prev_value:
                         # 当前值大于前一个值，则排除该键
                         del _his_dt[key]
-                        logger.info(f"{sub.name} - 第 {key} 集 疑似订阅补全记录，已排除, 下载日期: {current_value}")
+                        logger.info(
+                            f"{sub.name} - 第 {key} 集 疑似订阅补全记录，已排除, 下载日期: {current_value}"
+                        )
                         continue
 
                     # 更新记录值
@@ -1191,7 +1273,9 @@ class SubscribeCal(_PluginBase):
             # 处理为分钟
             delay_time = [
                 self.quantize_to_interval(
-                    (_dt - datetime.datetime.strptime(_eps_dt[_ep], "%Y-%m-%d")).total_seconds()
+                    (
+                        _dt - datetime.datetime.strptime(_eps_dt[_ep], "%Y-%m-%d")
+                    ).total_seconds()
                     / 60,  # 得出每集的延迟时间(分钟)
                     self.config.interval_minutes,
                 )  # 转换为分钟并向下取整
