@@ -890,12 +890,11 @@ class SubscribeCal(_PluginBase):
                 continue
             _tmp_keys.append(key)
         # 去除删除的订阅
-        if _d := set(self.keys) - set(_tmp_keys):
-            for key in _d:
-                self.del_data(key)
-        else:
-            _d = set()
-        # 保存key
+        _d = set(self.keys) - set(_tmp_keys) if not subs or _tmp_keys else set()
+        for key in _d:
+            self.del_data(key)
+
+        # 保存键
         self.save_keys(_tmp_keys)
         logger.info(
             "订阅日历全量更新完成："
