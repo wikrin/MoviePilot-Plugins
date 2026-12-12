@@ -1,3 +1,5 @@
+import type { Component } from 'vue'
+
 export interface TimeLineItem {
   // 订阅表ID
   id: number
@@ -37,4 +39,35 @@ export interface TimeLineGroup {
     date: string
     // 事件列表
     items: TimeLineItem[]
+}
+
+export interface PluginAPI {
+  get(path: string, options?: Record<string, any>): Promise<any>
+  post(path: string, body?: unknown, options?: Record<string, any>): Promise<any>
+}
+export type HostDialog = (
+  component: Component,
+  props?: Record<string, unknown>,
+  events?: Record<string, (...args: any[]) => unknown>,
+  options?: { closeOn?: string[] | false; replace?: boolean },
+) => { close(): void; updateProps?(props: Record<string, unknown>): void }
+export interface HostSDK {
+  apiVersion: 1
+  hostVersion: string
+  capabilities: readonly string[]
+  context: { pluginId: string; sourcePluginId?: string }
+  api: PluginAPI
+  supports(name: string): boolean
+  navigation?: {
+    push(target: { path: string; query?: Record<string, string> }): Promise<unknown>
+    replace(target: { path: string; query?: Record<string, string> }): Promise<unknown>
+  }
+  ui?: { dialog?: HostDialog; toast?: Record<string, (message: string) => unknown> }
+}
+export interface PluginHostProps {
+  api?: PluginAPI
+  pluginId?: string
+  sourcePluginId?: string
+  hostSdk?: unknown
+  allowRefresh?: boolean
 }

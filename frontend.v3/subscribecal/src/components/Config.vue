@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import copy from 'copy-to-clipboard'
 import { ref, reactive, computed, onMounted, type PropType } from 'vue'
+import type { PluginAPI } from '../types'
+import { usePluginHost } from '../composables/usePluginHost'
 
 type ConfigState = {
   enabled: boolean
@@ -16,16 +18,20 @@ type ConfigState = {
 
 const props = defineProps({
   api: {
-    type: Object,
-    required: true,
+    type: Object as PropType<PluginAPI>,
   },
+  pluginId: String,
+  sourcePluginId: String,
+  hostSdk: Object,
   initialConfig: {
     type: Object as PropType<Partial<ConfigState>>,
-    default: () => ({})
-  }
+    default: () => ({}),
+  },
 })
 
 const emit = defineEmits(['close', 'save'])
+const host = usePluginHost(props)
+const pluginPath = computed(() => `plugin/${encodeURIComponent(host.pluginId.value)}`)
 
 // 插件默认配置
 const defaultConfig: ConfigState = {
@@ -59,21 +65,16 @@ const gistUnavailableMessage = computed(() => {
 
 const isFormValid = ref(true)
 const form = ref<{ resetValidation: () => void } | null>(null)
-const error = ref<string | null>(null)
-const successMessage = ref<string | null>(null)
-const saving = ref(false)
 const syncingGist = ref(false)
 const downloadingICS = ref(false)
 const publicDomain = ref('')
 const publicUrl = ref('')
 const loadedPublicDomain = ref('')
 
-const selectedUrl = computed(() =>
-  linkType.value === 'gist' ? config.gist_url : publicUrl.value,
-)
+const selectedUrl = computed(() => (linkType.value === 'gist' ? config.gist_url : publicUrl.value))
 
-const displayedLink = computed({
-  get: () => linkType.value === 'gist' ? config.gist_url : publicDomain.value,
+const linkInputValue = computed({
+  get: () => (linkType.value === 'gist' ? config.gist_url : publicDomain.value),
   set: (value: string) => {
     if (linkType.value === 'public') publicDomain.value = value
   },
@@ -83,7 +84,7 @@ const displayedLink = computed({
 async function downloadICS() {
   downloadingICS.value = true
   try {
-    const response = await props.api.get('plugin/SubscribeCal/download/calendar.ics', {
+    const response = await host.api.value!.get(`${pluginPath.value}/download/calendar.ics`, {
       responseType: 'text',
     })
     const blob = new Blob([response], { type: 'text/calendar' })
@@ -109,9 +110,7 @@ async function copySelectedUrl() {
     let url = selectedUrl.value
     if (linkType.value === 'public' && publicDomain.value !== loadedPublicDomain.value) {
       const request = startConfigStatusRequest(publicDomain.value)
-      void request.completion.catch((err: unknown) =>
-        console.error('读取订阅日历配置状态失败:', err),
-      )
+      void request.completion.catch((err: unknown) => console.error('读取订阅日历配置状态失败:', err))
       url = await request.publicUrl
     }
     if (!url) {
@@ -129,11 +128,7 @@ async function copySelectedUrl() {
 async function syncGist() {
   syncingGist.value = true
   try {
-    const response = await props.api.post(
-      'plugin/SubscribeCal/gist/sync',
-      undefined,
-      { feedback: 'silent' },
-    )
+    const response = await host.api.value!.post(`${pluginPath.value}/gist/sync`, undefined, { feedback: 'silent' })
     if (!response.success) {
       gistStatus.available = false
       gistStatus.message = response.message
@@ -154,15 +149,11 @@ async function syncGist() {
   }
 }
 
-function startConfigStatusRequest(
-  domain?: string,
-  checkGist = config.gist_enabled,
-  includeConfig = true,
-) {
+function startConfigStatusRequest(domain?: string, checkGist = config.gist_enabled, includeConfig = true) {
   let receivedText = ''
   let pendingLine = ''
   let configReceived = false
-  let resolvePublicUrl: (url: string) => void = () => { }
+  let resolvePublicUrl: (url: string) => void = () => {}
   const publicUrlReady = new Promise<string>(resolve => {
     resolvePublicUrl = resolve
   })
@@ -180,9 +171,7 @@ function startConfigStatusRequest(
       }
       if (record.type === 'config' && record.data && includeConfig) {
         const data = record.data
-        publicDomain.value = typeof data.public_domain === 'string'
-          ? data.public_domain
-          : window.location.origin
+        publicDomain.value = typeof data.public_domain === 'string' ? data.public_domain : window.location.origin
         publicUrl.value = typeof data.public_url === 'string' ? data.public_url : ''
         loadedPublicDomain.value = publicDomain.value
         if (typeof data.gist_url === 'string' && data.gist_url) config.gist_url = data.gist_url
@@ -191,9 +180,8 @@ function startConfigStatusRequest(
       } else if (record.type === 'gist' && record.data) {
         gistStatus.loaded = true
         gistStatus.available = record.data.available === true
-        gistStatus.message = typeof record.data.message === 'string'
-          ? record.data.message
-          : '无法确认 GitHub Gist 权限。'
+        gistStatus.message =
+          typeof record.data.message === 'string' ? record.data.message : '无法确认 GitHub Gist 权限。'
       }
     } catch (err) {
       console.error('解析订阅日历状态流失败:', err)
@@ -212,27 +200,30 @@ function startConfigStatusRequest(
     lines.forEach(applyRecord)
   }
 
-  const completion = props.api.get('plugin/SubscribeCal/config/status', {
-    params: { ...(domain ? { domain } : {}), check_gist: checkGist },
-    responseType: 'text',
-    feedback: 'silent',
-    onDownloadProgress: (progressEvent: { event?: ProgressEvent }) => {
-      const request = progressEvent.event?.target as XMLHttpRequest | null
-      if (request && typeof request.responseText === 'string') {
-        consumeResponseText(request.responseText)
-      }
-    },
-  }).then((response: unknown) => {
-    if (typeof response === 'string') consumeResponseText(response)
-    if (pendingLine.trim()) applyRecord(pendingLine)
-    if (!configReceived) resolvePublicUrl('')
-  }).catch((err: unknown) => {
-    if (!configReceived) resolvePublicUrl('')
-    gistStatus.loaded = true
-    gistStatus.available = false
-    gistStatus.message = err instanceof Error ? err.message : '无法读取订阅日历配置。'
-    throw err
-  })
+  const completion = host.api
+    .value!.get(`${pluginPath.value}/config/status`, {
+      params: { ...(domain ? { domain } : {}), check_gist: checkGist },
+      responseType: 'text',
+      feedback: 'silent',
+      onDownloadProgress: (progressEvent: { event?: ProgressEvent }) => {
+        const request = progressEvent.event?.target as XMLHttpRequest | null
+        if (request && typeof request.responseText === 'string') {
+          consumeResponseText(request.responseText)
+        }
+      },
+    })
+    .then((response: unknown) => {
+      if (typeof response === 'string') consumeResponseText(response)
+      if (pendingLine.trim()) applyRecord(pendingLine)
+      if (!configReceived) resolvePublicUrl('')
+    })
+    .catch((err: unknown) => {
+      if (!configReceived) resolvePublicUrl('')
+      gistStatus.loaded = true
+      gistStatus.available = false
+      gistStatus.message = err instanceof Error ? err.message : '无法读取订阅日历配置。'
+      throw err
+    })
 
   return { publicUrl: publicUrlReady, completion }
 }
@@ -270,24 +261,19 @@ const snackbar = reactive({
 
 // 显示通知
 function showNotification(text: string, color = 'success') {
+  const toast = host.toast.value?.[color]
+  if (typeof toast === 'function') {
+    toast(text)
+    return
+  }
   snackbar.text = text
   snackbar.color = color
   snackbar.show = true
 }
 
-async function saveConfig() {
-  saving.value = true
-  error.value = null
-
-  try {
-    emit('save', { ...config })
-    successMessage.value = '配置保存成功'
-  } catch (err) {
-    console.error('保存配置失败:', err)
-    error.value = err instanceof Error ? err.message : '保存配置失败'
-  } finally {
-    saving.value = false
-  }
+function submitConfig() {
+  emit('save', { ...config })
+  showNotification('已提交配置', 'info')
 }
 
 // 重置表单
@@ -315,86 +301,133 @@ onMounted(() => {
         <span>订阅日历配置</span>
       </v-card-title>
       <v-card-text class="px-3 py-2">
-        <v-form ref="form" v-model="isFormValid" @submit.prevent="saveConfig">
+        <v-form ref="form" v-model="isFormValid" @submit.prevent="submitConfig">
           <!-- 新增的选项卡组件 -->
           <v-card flat class="rounded mb-3 border config-card">
             <v-card-text class="px-3 py-2">
               <v-row dense no-gutters>
                 <!-- 插件开关 -->
                 <v-col cols="12" md="3" class="pr-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 bg-grey-lighten-3 rounded">
+                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
                       <v-icon icon="mdi-power" size="small" :color="config.enabled ? 'info' : 'grey'" class="mr-3" />
                       <span class="text-subtitle-2">启用插件</span>
                     </div>
-                    <v-switch v-model="config.enabled" color="info" inset density="compact" hide-details
-                      class="small-switch" />
+                    <v-switch
+                      v-model="config.enabled"
+                      color="info"
+                      inset
+                      density="compact"
+                      hide-details
+                      class="small-switch"
+                    />
                   </div>
                 </v-col>
                 <v-col cols="12" md="3" class="pr-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 bg-grey-lighten-3 rounded">
+                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
-                      <v-icon icon="mdi-github" size="small" :color="config.gist_enabled ? 'info' : 'grey'"
-                        class="mr-3" />
+                      <v-icon
+                        icon="mdi-github"
+                        size="small"
+                        :color="config.gist_enabled ? 'info' : 'grey'"
+                        class="mr-3"
+                      />
                       <span class="text-subtitle-2">同步到 Gist</span>
                     </div>
-                    <v-switch v-model="config.gist_enabled" @update:model-value="onGistEnabledChange" color="info" inset
-                      density="compact" hide-details class="small-switch" :disabled="!config.enabled" />
+                    <v-switch
+                      v-model="config.gist_enabled"
+                      @update:model-value="onGistEnabledChange"
+                      color="info"
+                      inset
+                      density="compact"
+                      hide-details
+                      class="small-switch"
+                      :disabled="!config.enabled"
+                    />
                   </div>
                 </v-col>
                 <v-col cols="12" md="3" class="pr-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 bg-grey-lighten-3 rounded">
+                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
-                      <v-icon icon="mdi-history" size="small" :color="config.calc_time ? 'info' : 'grey'"
-                        class="mr-3" />
+                      <v-icon
+                        icon="mdi-history"
+                        size="small"
+                        :color="config.calc_time ? 'info' : 'grey'"
+                        class="mr-3"
+                      />
                       <span class="text-subtitle-2">下载记录补时</span>
                     </div>
-                    <v-switch v-model="config.calc_time" color="info" inset density="compact" hide-details
-                      class="small-switch" />
+                    <v-switch
+                      v-model="config.calc_time"
+                      color="info"
+                      inset
+                      density="compact"
+                      hide-details
+                      class="small-switch"
+                    />
                   </div>
                 </v-col>
                 <v-col cols="12" md="3" class="pr-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 bg-grey-lighten-3 rounded">
+                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
                       <v-icon icon="mdi-update" size="small" :color="config.enabled ? 'info' : 'grey'" class="mr-3" />
                       <span class="text-subtitle-2">运行一次</span>
                     </div>
-                    <v-switch v-model="config.onlyonce" color="info" inset density="compact" hide-details
-                      class="small-switch" />
+                    <v-switch
+                      v-model="config.onlyonce"
+                      color="info"
+                      inset
+                      density="compact"
+                      hide-details
+                      class="small-switch"
+                    />
                   </div>
                 </v-col>
               </v-row>
               <!-- 文本填写区域 -->
               <v-row no-gutters>
                 <v-col cols="12" md="3" class="pl-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 bg-grey-lighten-3 rounded">
+                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
                       <span class="text-subtitle-2">日历名称</span>
                     </div>
-                    <v-text-field v-model.number="config.calname" density="compact" hide-details
-                      style="max-width: 150px" />
+                    <v-text-field
+                      v-model.number="config.calname"
+                      density="compact"
+                      hide-details
+                      style="max-width: 150px"
+                    />
                   </div>
                 </v-col>
                 <v-col cols="12" md="3" class="pl-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 bg-grey-lighten-3 rounded">
+                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
                       <span class="text-subtitle-2">时间取整间隔(分钟)</span>
                     </div>
-                    <v-text-field v-model.number="config.interval_minutes" density="compact" hide-details
-                      style="max-width: 150px" />
+                    <v-text-field
+                      v-model.number="config.interval_minutes"
+                      density="compact"
+                      hide-details
+                      style="max-width: 150px"
+                    />
                   </div>
                 </v-col>
                 <v-col cols="12" md="3" class="pl-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 bg-grey-lighten-3 rounded">
+                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
                       <span class="text-subtitle-2">运行周期</span>
                     </div>
-                    <v-text-field v-model.number="config.cron" density="compact" hide-details placeholder="留空自动"
-                      style="max-width: 150px" />
+                    <v-text-field
+                      v-model.number="config.cron"
+                      density="compact"
+                      hide-details
+                      placeholder="留空自动"
+                      style="max-width: 150px"
+                    />
                   </div>
                 </v-col>
                 <v-col cols="12" md="3" class="pl-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 bg-grey-lighten-3 rounded">
+                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
                       <span class="text-subtitle-2">仪表盘宽度</span>
                     </div>
@@ -409,30 +442,56 @@ onMounted(() => {
           <v-divider class="my-4" />
           <v-row dense align="center">
             <v-col cols="12" sm="3">
-              <v-btn-toggle v-model="linkType" mandatory density="compact" color="primary" divided aria-label="订阅链接类型">
+              <v-btn-toggle
+                v-model="linkType"
+                mandatory
+                density="compact"
+                color="primary"
+                divided
+                aria-label="订阅链接类型"
+              >
                 <v-btn value="public" prepend-icon="mdi-api">API</v-btn>
                 <v-btn value="gist" prepend-icon="mdi-github">Gist</v-btn>
               </v-btn-toggle>
             </v-col>
             <v-col cols="12" sm="6">
-              <v-text-field v-model="displayedLink" :label="linkType === 'gist' ? 'Gist ICS 订阅地址' : 'iCal API 订阅域名'"
-                density="compact" :placeholder="linkType === 'gist' ? '' : 'DOMAIN:PORT 或 IP:PORT'" hide-details
-                :readonly="linkType === 'gist'">
+              <v-text-field
+                v-model="linkInputValue"
+                :label="linkType === 'gist' ? 'Gist ICS 订阅地址' : 'iCal API 订阅域名'"
+                density="compact"
+                :placeholder="linkType === 'gist' ? '' : 'DOMAIN:PORT 或 IP:PORT'"
+                hide-details
+                :readonly="linkType === 'gist'"
+              >
                 <template #append-inner>
                   <v-tooltip v-if="linkType === 'gist'" :text="gistUnavailableMessage || '上传'">
                     <template #activator="{ props: tooltipProps }">
                       <span v-bind="tooltipProps">
-                        <v-btn icon="mdi-upload" size="small" variant="text" color="primary"
+                        <v-btn
+                          icon="mdi-upload"
+                          size="small"
+                          variant="text"
+                          color="primary"
                           :disabled="!config.gist_enabled || !gistStatus.loaded || !gistStatus.available || syncingGist"
-                          :loading="syncingGist" aria-label="上传到 Gist" @click.stop="syncGist" />
+                          :loading="syncingGist"
+                          aria-label="上传到 Gist"
+                          @click.stop="syncGist"
+                        />
                       </span>
                     </template>
                   </v-tooltip>
                   <v-tooltip text="复制">
                     <template #activator="{ props: tooltipProps }">
                       <span v-bind="tooltipProps">
-                        <v-btn icon="mdi-content-copy" size="small" variant="text" color="primary"
-                          :disabled="!selectedUrl" aria-label="复制当前订阅地址" @click.stop="copySelectedUrl" />
+                        <v-btn
+                          icon="mdi-content-copy"
+                          size="small"
+                          variant="text"
+                          color="primary"
+                          :disabled="!selectedUrl"
+                          aria-label="复制当前订阅地址"
+                          @click.stop="copySelectedUrl"
+                        />
                       </span>
                     </template>
                   </v-tooltip>
@@ -440,8 +499,15 @@ onMounted(() => {
               </v-text-field>
             </v-col>
             <v-col cols="12" sm="3" class="d-flex align-center justify-end ga-2">
-              <v-btn color="primary" variant="tonal" prepend-icon="mdi-download"
-                :disabled="!isFormValid || downloadingICS" :loading="downloadingICS" @click="downloadICS">下载 ICS</v-btn>
+              <v-btn
+                color="primary"
+                variant="tonal"
+                prepend-icon="mdi-download"
+                :disabled="!isFormValid || downloadingICS"
+                :loading="downloadingICS"
+                @click="downloadICS"
+                >下载 ICS</v-btn
+              >
             </v-col>
           </v-row>
           <v-alert type="info" title="iCal 订阅链接说明" variant="tonal" class="mt-2">
@@ -449,17 +515,27 @@ onMounted(() => {
               <div>订阅链接包含 API 密钥，请妥善保管，防止泄露。</div>
               <div>可将 iCal 链接添加到 Outlook、Google Calendar 等支持订阅的日历应用。</div>
               <div>服务需公网访问，请使用公网 IP 或域名。</div>
-              <div>使用 Gist 需主项目 GitHub Token 具备 gist 权限；开启同步并点击同步后，即可切换到 Gist 复制地址。</div>
+              <div>
+                使用 Gist 需主项目 GitHub Token 具备 gist 权限；开启同步并点击同步后，即可切换到 Gist 复制地址。
+              </div>
               <div>Gist 为 Secret 状态，不会公开列出，但持有链接者仍可访问，请勿公开分享。</div>
             </div>
           </v-alert>
 
           <v-card-actions class="px-2 py-1">
             <v-spacer></v-spacer>
-            <v-btn color="secondary" variant="text" @click="resetForm" prepend-icon="mdi-restore"
-              size="small">恢复默认</v-btn>
-            <v-btn color="primary" :disabled="!isFormValid || saving" @click="saveConfig" :loading="saving"
-              prepend-icon="mdi-content-save" variant="text" size="small">保存配置</v-btn>
+            <v-btn color="secondary" variant="text" @click="resetForm" prepend-icon="mdi-restore" size="small"
+              >恢复默认</v-btn
+            >
+            <v-btn
+              color="primary"
+              :disabled="!isFormValid"
+              @click="submitConfig"
+              prepend-icon="mdi-content-save"
+              variant="text"
+              size="small"
+              >提交配置</v-btn
+            >
             <v-btn color="grey" @click="emit('close')" prepend-icon="mdi-close" variant="text" size="small">关闭</v-btn>
           </v-card-actions>
         </v-form>
@@ -493,6 +569,10 @@ onMounted(() => {
   border: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
 }
 
+.setting-surface {
+  background: rgba(var(--v-theme-on-surface), 0.05);
+}
+
 /* 设置项样式 */
 .setting-item {
   border-radius: 8px;
@@ -524,8 +604,15 @@ onMounted(() => {
 /* 配置卡片样式 */
 .config-card {
   /* 背景渐变，包含主背景和重复渐变效果 */
-  background-image: linear-gradient(to right, rgba(var(--v-theme-surface), 0.98), rgba(var(--v-theme-surface), 0.95)),
-    repeating-linear-gradient(45deg, rgba(var(--v-theme-primary), 0.03), rgba(var(--v-theme-primary), 0.03) 10px, transparent 10px, transparent 20px);
+  background-image:
+    linear-gradient(to right, rgba(var(--v-theme-surface), 0.98), rgba(var(--v-theme-surface), 0.95)),
+    repeating-linear-gradient(
+      45deg,
+      rgba(var(--v-theme-primary), 0.03),
+      rgba(var(--v-theme-primary), 0.03) 10px,
+      transparent 10px,
+      transparent 20px
+    );
   background-attachment: fixed;
   box-shadow: 0 1px 2px rgba(var(--v-border-color), 0.05) !important;
   transition: all 0.3s ease;
@@ -542,5 +629,11 @@ onMounted(() => {
   font-weight: 500;
   white-space: nowrap;
   margin-right: 0.5rem;
+}
+@media (prefers-reduced-motion: reduce) {
+  .setting-item,
+  .config-card {
+    transition: none;
+  }
 }
 </style>
