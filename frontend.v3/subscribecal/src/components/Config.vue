@@ -389,35 +389,38 @@ onMounted(() => {
               </v-row>
               <!-- 文本填写区域 -->
               <v-row no-gutters>
-                <v-col cols="12" md="3" class="pl-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
+                <v-col cols="12" md="3" class="pr-md-2 pb-2">
+                  <div class="setting-item setting-item--field d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
+                      <v-icon icon="mdi-calendar-edit" size="small" color="info" class="mr-3" />
                       <span class="text-subtitle-2">日历名称</span>
                     </div>
                     <v-text-field
                       v-model.number="config.calname"
                       density="compact"
                       hide-details
-                      style="max-width: 150px"
+                      class="setting-input"
                     />
                   </div>
                 </v-col>
-                <v-col cols="12" md="3" class="pl-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
+                <v-col cols="12" md="3" class="pr-md-2 pb-2">
+                  <div class="setting-item setting-item--field d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
+                      <v-icon icon="mdi-timer-outline" size="small" color="info" class="mr-3" />
                       <span class="text-subtitle-2">时间取整间隔(分钟)</span>
                     </div>
                     <v-text-field
                       v-model.number="config.interval_minutes"
                       density="compact"
                       hide-details
-                      style="max-width: 150px"
+                      class="setting-input"
                     />
                   </div>
                 </v-col>
-                <v-col cols="12" md="3" class="pl-md-2 pb-2">
-                  <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
+                <v-col cols="12" md="3" class="pr-md-2 pb-2">
+                  <div class="setting-item setting-item--field d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
+                      <v-icon icon="mdi-calendar-clock" size="small" color="info" class="mr-3" />
                       <span class="text-subtitle-2">运行周期</span>
                     </div>
                     <v-text-field
@@ -425,11 +428,11 @@ onMounted(() => {
                       density="compact"
                       hide-details
                       placeholder="留空自动"
-                      style="max-width: 150px"
+                      class="setting-input"
                     />
                   </div>
                 </v-col>
-                <v-col cols="12" md="3" class="pl-md-2 pb-2">
+                <v-col cols="12" md="3" class="pr-md-2 pb-2">
                   <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
                       <v-icon
@@ -597,6 +600,17 @@ onMounted(() => {
   height: 100%;
   display: flex;
   align-items: center;
+}
+
+/* 空间不足时将输入框换行，避免新增图标挤压长标签和输入区域。 */
+.setting-item--field {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.setting-input {
+  flex: 1 1 4rem;
+  max-width: 150px;
 }
 
 /* 设置项悬停样式 */

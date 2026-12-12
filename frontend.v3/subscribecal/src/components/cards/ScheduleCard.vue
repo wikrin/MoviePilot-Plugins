@@ -45,7 +45,10 @@ const statusLabel = computed(() => ({ pending: '待播出', aired: '已播出', 
           }}</span>
           <span v-if="event.durationMinutes" class="duration">{{ event.durationMinutes }} 分钟</span>
         </span>
-        <LibraryStatusBadge :state="event.library_state" />
+        <LibraryStatusBadge
+          v-if="status === 'aired' || event.library_state === 'complete'"
+          :state="event.library_state"
+        />
       </span>
       <span v-if="horizontal && event.description" class="description">{{ event.description }}</span>
     </span>
