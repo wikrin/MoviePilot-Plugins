@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Callable
 
 from app.db.models.downloadhistory import DownloadHistory
@@ -17,6 +16,7 @@ from app.sdk.media import MediaInfo, MetaBase
 from .config import CureTMDbAnimeConfig
 from .engine import MetaCorrectionUseCase
 from .history import HistoryStore
+from .models import CorrectionContext
 from .patch import MonkeyPatchManager
 from .runtime import ServiceController, ServiceError, redact
 
@@ -142,7 +142,7 @@ class CorrectionService:
         """
         修正目标动画；符合记录条件后才保存本次处理结果。
 
-        :param downloadhistory: 下载历史或字段兼容的只读快照
+        :param downloadhistory: 原种子上下文及目标季集范围，仅在可建立等长逐文件对应时复用
         :param history: 生产钩子在本次修正开始时捕获的历史记录对象；未传入时使用当前对象
         :return: 原元数据对象；资格检查、修正和历史保存异常均不向外传播
         """
@@ -167,44 +167,33 @@ class CorrectionService:
                 downloadhistory.torrent_description if downloadhistory is not None else meta.subtitle or ""
             )
 
-            if meta.apply_words and any(" >> " in word and " <> " in word for word in meta.apply_words):
-                reason = "已应用季集偏移识别词，跳过重复调整"
-                return meta
-            if (
-                downloadhistory is not None
-                and getattr(downloadhistory, "seasons", None)
-                and getattr(downloadhistory, "episodes", None)
-            ):
-                meta.set_season([int(x) for x in re.findall(r"\d+", downloadhistory.seasons)])
-                meta.set_episode([int(x) for x in re.findall(r"\d+", downloadhistory.episodes)])
-                result = "changed" if before != meta.season_episode else "unchanged"
-                reason, strategy = "使用下载历史记录的季集值", "download_history"
-                return meta
+            pubdate = None
 
-            if not meta.episode_list:
-                reason = "资源未解析出集号，跳过季集修正"
-                return meta
-
-            if not mediainfo.seasons and (info := self.chain.tmdb_info(mediainfo.tmdb_id, mtype=mediainfo.type)):
-                mediainfo = MediaInfo(tmdb_info=info)
-            pubdate = self.patch_manager.get_torrent_pubdate(
-                title=resource_title,
-                description=resource_subtitle,
-            )
+            def load_context() -> CorrectionContext:
+                nonlocal mediainfo, pubdate
+                if not mediainfo.seasons and (info := self.chain.tmdb_info(mediainfo.tmdb_id, mtype=mediainfo.type)):
+                    mediainfo = MediaInfo(tmdb_info=info)
+                pubdate = self.patch_manager.get_torrent_pubdate(
+                    title=resource_title,
+                    description=resource_subtitle,
+                )
+                return CorrectionContext(
+                    mediainfo=mediainfo,
+                    tmdb_mapping=self._load_mapping(self.runtime.base_url, mediainfo.tmdb_id, self.runtime.generation),
+                    publish_date=pubdate,
+                )
 
             decision = self.use_case.correct(
                 meta=meta,
-                tmdb_mapping=self._load_mapping(self.runtime.base_url, mediainfo.tmdb_id, self.runtime.generation),
-                mediainfo=mediainfo,
-                publish_date=pubdate,
-                source="torrent_pubdate" if pubdate else None,
+                download_history=downloadhistory,
+                load_context=load_context,
             )
             source = "torrent_pubdate" if pubdate else source
             result = "skipped" if decision.skipped else "changed" if decision.changed else "unchanged"
             reason = "；".join(decision.reasons)
             if decision.selected_candidate:
                 strategy = decision.selected_candidate.strategy
-            if decision.changed:
+            if decision.final_range is not None and decision.changed:
                 meta.set_season(decision.final_range.season_list)
                 meta.set_episode(decision.final_range.episode_list)
                 logger.info(f"{meta.title}, {reason}")

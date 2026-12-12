@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
+from app.db.models.downloadhistory import DownloadHistory
 from app.sdk.logging import logger
-from app.sdk.media import MediaInfo, MetaBase
+from app.sdk.media import MediaInfo, MetaBase, MetaInfo
 
 from .models import (
     AdjustmentCandidate,
+    CorrectionContext,
     EpisodePoint,
     EpisodeRange,
     EvidenceItem,
@@ -1194,9 +1197,9 @@ class RangeDecisionEngine:
 
 class MetaCorrectionUseCase:
     """
-    组装元数据修正所需事实并调用范围决策引擎。
+    元数据修正的统一决策入口：识别词跳过、下载历史对应、范围策略依次处理。
 
-    本用例按需提供逐集 TMDB 查询，具体缓存仍由主程序的 TMDB 链负责。
+    仅在本地决策未命中时加载外部上下文；逐集 TMDB 查询缓存仍由主程序负责。
     """
 
     def __init__(
@@ -1228,14 +1231,39 @@ class MetaCorrectionUseCase:
         self,
         *,
         meta: MetaBase,
-        mediainfo: MediaInfo,
-        tmdb_mapping: dict[tuple[int, int], tuple[int, int]],
-        publish_date: date | datetime | str | None = None,
-        source: str | None = None,
+        load_context: Callable[[], CorrectionContext],
+        download_history: DownloadHistory | None = None,
     ) -> RangeAdjustmentDecision:
-        """
-        执行元数据修正用例并返回范围决策结果
-        """
+        """统一处理识别词、历史逐文件对应及范围策略；仅在回退时加载外部上下文。"""
+        skip_reason = None
+        if meta.apply_words and any(" >> " in word and " <> " in word for word in meta.apply_words):
+            skip_reason = "已应用季集偏移识别词，跳过重复调整"
+        elif not meta.episode_list:
+            skip_reason = "资源未解析出集号，跳过季集修正"
+        if skip_reason:
+            return RangeAdjustmentDecision(
+                original_range=None,
+                final_range=None,
+                selected_candidate=None,
+                reasons=(skip_reason,),
+                skipped=True,
+            )
+
+        if download_history is not None:
+            candidate = self._download_history_candidate(meta, download_history)
+            if candidate is not None:
+                # 历史目标是下载时快照，不再用当前 TMDB 数据重新校验季集存在性。
+                # 恒等映射也是已确认的历史对应，保留候选以记录策略并阻止再次偏移。
+                return RangeAdjustmentDecision(
+                    original_range=candidate.original_range,
+                    final_range=candidate.target_range,
+                    selected_candidate=candidate,
+                    candidates=(candidate,),
+                    reasons=candidate.reasons,
+                )
+
+        context = load_context()
+        mediainfo = context.mediainfo
         release_info = ReleaseInfo(
             title=meta.title,
             year=int(meta.year) if meta.year else None,
@@ -1243,9 +1271,9 @@ class MetaCorrectionUseCase:
                 seasons=meta.season_list,
                 episodes=meta.episode_list,
             ),
-            publish_date=self._normalize_publish_date(publish_date),
-            source=source,
-            tmdb_mapping=self._normalize_mapping(tmdb_mapping),
+            publish_date=self._normalize_publish_date(context.publish_date),
+            source="torrent_pubdate" if context.publish_date else None,
+            tmdb_mapping=self._normalize_mapping(context.tmdb_mapping),
         )
 
         season_episodes = {season: episodes for season, episodes in mediainfo.seasons.items() if season > 0}
@@ -1338,6 +1366,97 @@ class MetaCorrectionUseCase:
         return self.decision_engine.decide(
             release_info=release_info,
             show_context=show_context,
+        )
+
+    @staticmethod
+    def _single_season_range(meta: MetaBase, *, default_season: int | None = None) -> EpisodeRange | None:
+        """仅接受同季、正整数且无断档的范围，不用首尾值填补离散集号。"""
+        seasons = meta.season_list
+        if default_season is not None and meta.begin_season is None:
+            seasons = [default_season]
+        episodes = meta.episode_list
+        if len(seasons) != 1 or seasons[0] < 1 or not episodes or episodes[0] < 1:
+            return None
+        if any(episode != episodes[0] + index for index, episode in enumerate(episodes)):
+            return None
+        return EpisodeRange(
+            begin=EpisodePoint(seasons[0], episodes[0]),
+            end=EpisodePoint(seasons[0], episodes[-1]),
+        )
+
+    def _download_history_candidate(
+        self,
+        meta: MetaBase,
+        history: DownloadHistory,
+    ) -> AdjustmentCandidate | None:
+        """将当前文件在原资源中的位置映射到等长历史目标；关系不明确时回退。"""
+        season_match = re.fullmatch(r"\s*S([0-9]+)\s*", history.seasons or "", re.IGNORECASE)
+        episode_match = re.fullmatch(
+            r"\s*E([0-9]+)(?:\s*-\s*E?([0-9]+))?\s*",
+            history.episodes or "",
+            re.IGNORECASE,
+        )
+        if season_match is None or episode_match is None or not history.torrent_name:
+            return None
+
+        try:
+            target_season = int(season_match[1])
+            target_range = EpisodeRange(
+                begin=EpisodePoint(target_season, int(episode_match[1])),
+                end=EpisodePoint(target_season, int(episode_match[2] or episode_match[1])),
+            )
+            resource_meta = MetaInfo(
+                title=history.torrent_name,
+                subtitle=history.torrent_description or "",
+            )
+            # MetaInfo 会应用全局识别词；经过识别词的范围不能充当未经修正的原范围。
+            if resource_meta.apply_words:
+                return None
+            resource_range = self._single_season_range(resource_meta)
+            current_range = self._single_season_range(meta)
+            if (
+                resource_range is None
+                or current_range is None
+                or resource_range.intra_season_length != target_range.intra_season_length
+            ):
+                return None
+
+            # 从未改写的文件名确认原坐标，避免范围重叠时把已修正的集号再次偏移。
+            file_meta = MetaInfo(title=meta.title)
+            if file_meta.apply_words:
+                return None
+            file_range = self._single_season_range(file_meta, default_season=resource_range.begin_season)
+            if (
+                file_range is None
+                or file_range.begin_season != resource_range.begin_season
+                or file_range.begin_episode < resource_range.begin_episode
+                or file_range.end_episode > resource_range.end_episode
+            ):
+                return None
+            offset = target_range.begin_episode - resource_range.begin_episode
+            mapped_range = EpisodeRange(
+                begin=EpisodePoint(target_season, file_range.begin_episode + offset),
+                end=EpisodePoint(target_season, file_range.end_episode + offset),
+            )
+            # 当前范围既非原坐标也非历史目标时，不推断额外偏移。
+            if current_range != file_range and current_range != mapped_range:
+                return None
+        except (TypeError, ValueError):
+            # 无法解析的历史/原范围不应阻断现有逐文件修正。
+            return None
+
+        reason = (
+            f"按下载历史范围映射：原资源 {resource_range.format()} → 历史目标 {target_range.format()}，"
+            f"文件 {file_range.format()} → {mapped_range.format()}。"
+        )
+        if current_range == mapped_range:
+            reason += "当前文件已匹配历史目标，保持不变。"
+        return AdjustmentCandidate(
+            original_range=current_range,
+            target_range=mapped_range,
+            strategy="download_history_range",
+            strategy_name="下载历史范围映射",
+            reasons=(reason,),
         )
 
     @staticmethod

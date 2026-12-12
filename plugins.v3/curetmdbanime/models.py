@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
-from app.sdk.media import MetaBase
+from datetime import date, datetime
+from app.sdk.media import MediaInfo, MetaBase
 
 
 @dataclass(frozen=True)
@@ -252,6 +252,15 @@ class ProductionCycle:
         return self.start_date is not None and self.end_date is not None
 
 
+@dataclass(frozen=True)
+class CorrectionContext:
+    """历史对应不可用时才加载的媒体信息、映射和发布时间。"""
+
+    mediainfo: MediaInfo
+    tmdb_mapping: dict[tuple[int, int], tuple[int, int]]
+    publish_date: date | datetime | str | None = None
+
+
 @dataclass
 class ReleaseInfo:
     """发布条目基础信息，承载原始范围、发布时间和外部映射输入"""
@@ -316,10 +325,10 @@ class AdjustmentCandidate:
 class RangeAdjustmentDecision:
     """范围调整决策结果，同时承载应用层处理语义"""
 
-    # 原始范围
-    original_range: EpisodeRange
-    # 最终确定的范围
-    final_range: EpisodeRange
+    # 原始范围；在范围解析前跳过修正时为空
+    original_range: EpisodeRange | None
+    # 最终确定的范围；在范围解析前跳过修正时为空
+    final_range: EpisodeRange | None
     # 最终选中的候选
     selected_candidate: AdjustmentCandidate | None
     # 所有候选列表
