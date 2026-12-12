@@ -6,12 +6,12 @@ import { usePluginHost } from '../composables/usePluginHost'
 
 type ConfigState = {
   enabled: boolean
+  show_sidebar: boolean
   calc_time: number
   onlyonce: boolean
   interval_minutes: number
   calname: string
   cron: string
-  dashboard_size: number
   gist_enabled: boolean
   gist_url: string
 }
@@ -36,12 +36,12 @@ const pluginPath = computed(() => `plugin/${encodeURIComponent(host.pluginId.val
 // 插件默认配置
 const defaultConfig: ConfigState = {
   enabled: false,
+  show_sidebar: true,
   calc_time: 0,
   onlyonce: false,
   interval_minutes: 15,
   calname: '追剧日历',
   cron: '',
-  dashboard_size: 6,
   gist_enabled: false,
   gist_url: '',
 }
@@ -287,7 +287,10 @@ function resetForm() {
 
 onMounted(() => {
   // 加载初始配置
-  Object.assign(config, props.initialConfig)
+  const { dashboard_size: _legacyDashboardSize, ...initialConfig } = props.initialConfig as Partial<ConfigState> & {
+    dashboard_size?: unknown
+  }
+  Object.assign(config, initialConfig)
   loadConfigStatus()
 })
 </script>
@@ -429,10 +432,23 @@ onMounted(() => {
                 <v-col cols="12" md="3" class="pl-md-2 pb-2">
                   <div class="setting-item d-flex align-center justify-space-between pa-3 setting-surface rounded">
                     <div class="d-flex align-center">
-                      <span class="text-subtitle-2">仪表盘宽度</span>
+                      <v-icon
+                        icon="mdi-page-layout-sidebar-left"
+                        size="small"
+                        :color="config.show_sidebar ? 'info' : 'grey'"
+                        class="mr-3"
+                      />
+                      <span class="text-subtitle-2">展示侧栏</span>
                     </div>
-                    <v-text-field v-model.number="config.dashboard_size" density="compact" hide-details
-                      placeholder="留空自动" />
+                    <v-switch
+                      v-model="config.show_sidebar"
+                      color="info"
+                      inset
+                      density="compact"
+                      hide-details
+                      class="small-switch"
+                      aria-label="展示侧栏"
+                    />
                   </div>
                 </v-col>
               </v-row>

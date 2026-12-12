@@ -16,6 +16,7 @@ export default defineConfig(({ command }) => ({
       exposes: {
         './Config': './src/components/Config.vue',
         './Dashboard': './src/components/Dashboard.vue',
+        './AppPage': './src/components/AppPage.vue',
       },
       shared: {
         vue: {

@@ -1,46 +1,96 @@
 import type { Component } from 'vue'
 
-export interface TimeLineItem {
-  // 订阅表ID
+export type LibraryState = 'complete' | 'none' | 'unknown'
+
+export interface SubscriptionEnrichmentTarget {
   id: number
-  // 起始时间
-  dtstart: Date
-  // 结束时间
-  dtend: Date
-  // 标题
+  key: string
+}
+export interface SubscriptionEnrichmentRequest {
+  subscriptions: SubscriptionEnrichmentTarget[]
+  refresh_library: boolean
+}
+export interface SubscriptionEnrichmentItem extends SubscriptionEnrichmentTarget {
+  valid: true
+  season: number | null
+  title: string | null
+  original_title: string | null
+  genres: string[]
+  library_states: Record<string, LibraryState>
+  library_pending: boolean
+  metadata_pending: boolean
+}
+export interface InvalidSubscriptionEnrichmentItem extends SubscriptionEnrichmentTarget {
+  valid: false
+  library_pending: false
+  metadata_pending: false
+}
+export type SubscriptionEnrichmentResult = SubscriptionEnrichmentItem | InvalidSubscriptionEnrichmentItem
+
+/** Wire format returned by the calendar events API; compact timestamps are UTC. */
+export interface ScheduleDTO {
+  id: number
+  dtstart: string
+  dtend?: string
+  uid?: string
+  title?: string
+  original_title?: string
+  genres?: string[]
+  runtime?: number
   summary: string
-  // 描述
   description?: string
-  // 地点
   location?: string
-  // 唯一标识
-  uid: string
-  // 年份
-  year: string
-  // 类型
-  type: string
-  // 季号
+  year?: string
+  type?: string
   season?: number
-  // 集号
   episode?: number
-  // 海报
+  poster?: string
+  backdrop?: string
+  vote?: number
+  state?: string
+  library_state?: LibraryState
+  enrichment_key?: string
+  library_pending?: boolean
+  metadata_pending?: boolean
+}
+
+export interface ScheduleEvent {
+  id: number
+  dtstart: Date
+  dtend?: Date
+  title: string
+  original_title?: string
+  genres?: string[]
+  durationMinutes?: number
+  calendarSummary: string
+  description?: string
+  location?: string
+  uid: string
+  year: string
+  type: string
+  season?: number
+  episode?: number
   poster: string
-  // 背景图
   backdrop: string
-  // 评分，float
-  vote: GLfloat
-  // 状态：N-新建 R-订阅中 P-待定 S-暂停
+  vote?: number
   state: string
+  library_state?: LibraryState
+  enrichment_key?: string
+  library_pending?: boolean
+  metadata_pending?: boolean
+  key: string
+  date: string
+  /** A time of day is available; it may be inferred rather than exact. */
+  hasTimeOfDay: boolean
 }
-
-// 日历事件组
-export interface TimeLineGroup {
-    // 日期
-    date: string
-    // 事件列表
-    items: TimeLineItem[]
+export interface ScheduleDayGroup {
+  date: string
+  items: ScheduleEvent[]
 }
-
+export interface ScheduleRange {
+  start: string
+  end: string
+}
 export interface PluginAPI {
   get(path: string, options?: Record<string, any>): Promise<any>
   post(path: string, body?: unknown, options?: Record<string, any>): Promise<any>

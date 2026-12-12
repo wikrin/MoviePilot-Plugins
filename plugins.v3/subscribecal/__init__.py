@@ -1,9 +1,15 @@
 import datetime
+import json
 import statistics
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from copy import deepcopy
+from threading import Lock
+from time import monotonic
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import pytz
@@ -23,13 +29,26 @@ from app.sdk.cache import Cache, fresh
 from app.sdk.config import settings
 from app.sdk.events import Event, eventmanager
 from app.sdk.logging import logger
+from app.sdk.media import MediaInfo, MetaInfo
 from app.sdk.network import RequestUtils
 from app.sdk.plugin.base import _PluginBase
+from app.sdk.services import (
+    MediaServerField,
+    MediaServerHelper,
+    MediaServerQueryOptions,
+)
 
 result_cache = Cache(maxsize=1000, ttl=3600 * 12)
 GITHUB_API_URL = "https://api.github.com"
 # 本地时区
 TZ = pytz.timezone(settings.TZ)
+
+# 媒体服务器按年份筛选，缺少年份可能将已入库媒体误判为未入库。
+# 匹配还需要媒体标识，但不需要图片、路径或播放状态等字段。
+_MINIMAL_QUERY = MediaServerQueryOptions(
+    fields=frozenset({MediaServerField.IDENTITY, MediaServerField.YEAR})
+)
+_MAX_EPISODES = 10_000
 
 
 @dataclass
@@ -233,9 +252,9 @@ class CalendarEvent(BaseModel):
         return "\n".join(ics_lines)
 
 
-class TimeLineItem(BaseModel):
+class CalendarEventResponse(BaseModel):
     """
-    时间轴条目
+    日历事件响应，包含订阅信息及缓存的媒体展示和入库状态。
     :param id: 订阅表ID
     :param dtstart: 起始时间
     :param dtend: 结束时间
@@ -255,14 +274,20 @@ class TimeLineItem(BaseModel):
 
     # 订阅表ID
     id: int
-    # 起始时间
-    dtstart: str | None = None
-    # 结束时间
-    dtend: str | None = None
+    # 保留日历标题，显示标题可在补全后独立更新。
+    summary: str = ""
     # 标题
-    summary: str | None = None
+    title: str | None = None
+    # 源语种标题
+    original_title: str | None = None
     # 描述
     description: str | None = None
+    # 起始时间
+    dtstart: str | None = None
+    # 结束时间，用于前端识别全天事件及计算时长
+    dtend: str | None = None
+    # 时长
+    runtime: int = 0
     # 地点
     location: str | None = None
     # 唯一标识
@@ -283,6 +308,39 @@ class TimeLineItem(BaseModel):
     vote: float = 0.0
     # 状态：N-新建 R-订阅中 P-待定 S-暂停
     state: str | None = None
+    # 标签
+    genres: list[str] = Field(default_factory=list)
+    # 独立于播出及下载状态；缺失或查询失败时不能推断未入库。
+    library_state: Literal["complete", "none", "unknown"] = "unknown"
+    # 身份令牌用于隔离订阅修改前后的补全结果。
+    enrichment_key: str
+    library_pending: bool = False
+    metadata_pending: bool = False
+
+
+class SubscriptionEnrichmentTarget(BaseModel):
+    id: int = Field(strict=True, gt=0)
+    key: str = Field(strict=True, min_length=1)
+
+
+class SubscriptionEnrichmentRequest(BaseModel):
+    subscriptions: list[SubscriptionEnrichmentTarget]
+    refresh_library: bool = False
+
+
+class SubscriptionEnrichmentItem(BaseModel):
+    id: int
+    key: str
+    valid: bool = True
+    season: int | None = None
+    title: str | None = None
+    original_title: str | None = None
+    genres: list[str] = Field(default_factory=list)
+    library_states: dict[int, Literal["complete", "none", "unknown"]] = Field(
+        default_factory=dict
+    )
+    library_pending: bool = False
+    metadata_pending: bool = False
 
 
 class SubscribeCalConfigStatus(BaseModel):
@@ -318,12 +376,12 @@ class SubscribeCalConfig(BaseModel):
     """
     订阅日历插件的运行配置。
     :param enabled: 是否启用订阅日历
+    :param show_sidebar: 是否展示侧栏 AppPage 入口
     :param onlyonce: 是否在初始化后立即执行一次更新
     :param cron: 日历数据刷新的 Cron 表达式；为空时每 12 小时刷新
     :param calc_time: 是否根据下载记录推算剧集播出时间
     :param calname: 生成的日历名称
     :param interval_minutes: 推算播出时间时使用的分钟取整间隔
-    :param dashboard_size: 插件仪表盘占用的宽度
     :param gist_enabled: 是否在日历更新后同步到 GitHub Gist
     :param gist_id: 已绑定的 GitHub Gist 标识；为空时创建新 Gist
     :param gist_url: 已绑定 Gist 中日历文件的原始订阅地址
@@ -333,6 +391,8 @@ class SubscribeCalConfig(BaseModel):
 
     # 启用插件
     enabled: bool = Field(default=False)
+    # 展示侧栏 AppPage 入口；旧配置默认保留入口
+    show_sidebar: bool = Field(default=True)
     # 立即执行一次更新
     onlyonce: bool = Field(default=False)
     # 日历数据刷新的 Cron 表达式
@@ -343,8 +403,6 @@ class SubscribeCalConfig(BaseModel):
     calname: str = Field(default="追剧日历")
     # 推算播出时间时使用的分钟取整间隔
     interval_minutes: int = Field(default=15)
-    # 插件仪表盘占用的宽度
-    dashboard_size: int = Field(default=6)
     # 是否在日历更新后同步到 GitHub Gist
     gist_enabled: bool = Field(default=False)
     # 已绑定的 GitHub Gist 标识；为空时创建新 Gist
@@ -380,6 +438,16 @@ class SubscribeCal(_PluginBase):
     def __init__(self):
         super().__init__()
         self.config = SubscribeCalConfig()
+        self._library_lock = Lock()
+        self._library_cache = {}
+        self._library_pending = {}
+        self._library_executor = None
+        self._library_generation = 0
+        self._library_ttl = 300
+        self._library_stale_ttl = 900
+        self._metadata_cache = {}
+        self._metadata_pending = {}
+        self._metadata_executor = None
 
     def init_plugin(self, config: dict):
         # 停止现有任务
@@ -446,6 +514,20 @@ class SubscribeCal(_PluginBase):
 
     def stop_service(self):
         """退出插件"""
+        with self._library_lock:
+            executor = self._library_executor
+            self._library_executor = None
+            self._library_generation += 1
+            self._library_pending.clear()
+            self._library_cache.clear()
+            metadata_executor = self._metadata_executor
+            self._metadata_executor = None
+            self._metadata_pending.clear()
+            self._metadata_cache.clear()
+        if metadata_executor:
+            metadata_executor.shutdown(wait=False, cancel_futures=True)
+        if executor:
+            executor.shutdown(wait=False, cancel_futures=True)
         try:
             if self._scheduler:
                 self._scheduler.remove_all_jobs()
@@ -524,13 +606,22 @@ class SubscribeCal(_PluginBase):
                 "response_model": ApiResponse[str],
             },
             {
-                "path": "/grouped_events",
-                "endpoint": self.get_grouped_events,
+                "path": "/events",
+                "endpoint": self.get_calendar_events,
                 "methods": ["GET"],
-                "auth": "bear",  # 鉴权类型：apikey/bear
-                "summary": "获取日历事件",
-                "description": "以日期分组获取日历事件",
-                "response_model": list[TimeLineItem],
+                "auth": "bear",
+                "summary": "获取日历日程快照",
+                "description": "按日期范围返回扁平日程列表，仅读取已保存事件及缓存的媒体信息和入库状态",
+                "response_model": list[CalendarEventResponse],
+            },
+            {
+                "path": "/subscriptions/enrichment",
+                "endpoint": self.enrich_subscriptions,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "补全订阅媒体信息与入库状态",
+                "description": "按订阅 ID 和身份令牌启动或收集补全任务，不重新返回日历事件",
+                "response_model": list[SubscriptionEnrichmentItem],
             },
         ]
 
@@ -543,6 +634,21 @@ class SubscribeCal(_PluginBase):
     def get_state(self):
         return self.config.enabled
 
+    def get_sidebar_nav(self) -> list[dict[str, Any]]:
+        """侧栏独立日程页；路由中的插件实例身份由宿主补齐。"""
+        if not self.config.show_sidebar:
+            return []
+        return [
+            {
+                "nav_key": "main",
+                "title": (self.config.calname or "").strip() or "追剧日历",
+                "icon": "mdi-calendar-today",
+                "section": "subscribe",
+                "permission": "subscribe",
+                "order": 30,
+            }
+        ]
+
     def get_dashboard(
         self, key: str, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any], list[dict] | None] | None:
@@ -550,7 +656,8 @@ class SubscribeCal(_PluginBase):
         获取插件仪表盘页面，需要返回：1、仪表板col配置字典；2、全局配置（布局、自动刷新等）；3、仪表板页面元素配置含数据json（vuetify）或 None（vue模式）
         """
         return (
-            {"cols": self.config.dashboard_size * 2, "md": self.config.dashboard_size},
+            # 仅设置初始布局；v3 宿主优先使用用户保存的宽高。
+            {"cols": 12, "md": 6},
             {
                 "refresh": 1800,
                 "border": True,
@@ -1045,27 +1152,401 @@ class SubscribeCal(_PluginBase):
         )
         return _key
 
-    def get_grouped_events(self, before_days: int = 3, after_days: int = 3) -> list[TimeLineItem]:
-        """
-        返回给前端特定数据
-        """
-        timeline_items: list[TimeLineItem] = []
-        # 日期范围(最近一周)
+    def get_calendar_events(
+        self, before_days: int = 3, after_days: int = 3
+    ) -> list[CalendarEventResponse]:
+        """读取已保存的日程和补全缓存，不启动外部查询。"""
+        generation = self._library_generation
+        calendar_events: list[CalendarEventResponse] = []
         date_range = self.get_date_strings(before_days, after_days)
-        # 获取所有订阅
-        subs = SubscribeOper().list()
+        subs = [sub for sub in SubscribeOper().list() if not sub.best_version]
+        relevant_subs = []
         for sub in subs:
-            # 跳过洗版
-            if sub.best_version:
+            event_data = (
+                self.get_event_data(key=self.get_sub_key(sub), date_range=date_range)
+                or {}
+            )
+            if not event_data:
                 continue
-            _key = self.get_sub_key(sub)
-            event_data = self.get_event_data(key=_key) or {}
-            for _, epinfo in event_data.items():
-                date = self.format_date_from_dtstart(epinfo.dtstart)
-                if date in date_range:
-                    timeline_items.append(TimeLineItem(**{**sub.to_dict(), **epinfo.model_dump()}))
+            relevant_subs.append(sub)
+            key = self._enrichment_key(sub)
+            for epinfo in event_data.values():
+                calendar_events.append(
+                    CalendarEventResponse(
+                        **{
+                            **sub.to_dict(),
+                            **epinfo.model_dump(),
+                            "enrichment_key": key,
+                            "summary": epinfo.summary or "",
+                            "season": None
+                            if sub.type == MediaType.MOVIE.value
+                            else epinfo.season,
+                        }
+                    )
+                )
 
-        return timeline_items
+        metadata, metadata_pending = self._collect_display_metadata(
+            relevant_subs, schedule=False, generation=generation
+        )
+        library, library_pending = self._collect_library_states(
+            relevant_subs, schedule=False, generation=generation
+        )
+        subscriptions = {sub.id: sub for sub in relevant_subs}
+        for item in calendar_events:
+            sub = subscriptions[item.id]
+            display = metadata.get(item.id, {})
+            item.title = display.get("title") or sub.name
+            item.original_title = display.get("original_title")
+            item.genres = display.get("genres", [])
+            item.runtime = item.runtime or display.get("runtime") or 0
+            item.metadata_pending = item.id in metadata_pending
+            is_movie = sub.type == MediaType.MOVIE.value
+            if is_movie or (item.season if item.season is not None else 1) == (
+                sub.season if sub.season is not None else 1
+            ):
+                item.library_state = library.get(item.id, {}).get(
+                    0 if is_movie else item.episode, "unknown"
+                )
+                item.library_pending = item.id in library_pending
+        return calendar_events
+
+    @staticmethod
+    def _metadata_key(sub) -> tuple:
+        return (
+            getattr(sub, "media_source", None),
+            str(sub.media_id),
+            getattr(sub, "type", None),
+        )
+
+    def _library_key(self, sub) -> tuple:
+        return (
+            sub.id,
+            self.get_sub_key(sub),
+            getattr(sub, "type", None),
+            getattr(sub, "episode_group", None),
+            getattr(sub, "last_update", None),
+            getattr(sub, "total_episode", None),
+            getattr(sub, "start_episode", None),
+        )
+
+    def _enrichment_key(self, sub) -> str:
+        identity = (self._library_key(sub), self._metadata_key(sub))
+        return sha256(
+            json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        ).hexdigest()
+
+    def enrich_subscriptions(
+        self, request: SubscriptionEnrichmentRequest
+    ) -> list[SubscriptionEnrichmentItem]:
+        """仅为请求中身份仍有效的订阅安排补全任务，并收集已完成的结果。"""
+        generation = self._library_generation
+        requested_ids = {target.id for target in request.subscriptions}
+        subscriptions = {
+            sub.id: sub
+            for sub in SubscribeOper().list()
+            if sub.id in requested_ids and not sub.best_version
+        }
+        valid = {
+            target.id: subscriptions[target.id]
+            for target in request.subscriptions
+            if target.id in subscriptions
+            and self._enrichment_key(subscriptions[target.id]) == target.key
+        }
+        subs = list(valid.values())
+        metadata, metadata_pending = self._collect_display_metadata(
+            subs, generation=generation
+        )
+        library, library_pending = self._collect_library_states(
+            subs, refresh=request.refresh_library, generation=generation
+        )
+        result = []
+        for target in request.subscriptions:
+            sub = valid.get(target.id)
+            if sub is None or self._enrichment_key(sub) != target.key:
+                result.append(
+                    SubscriptionEnrichmentItem(
+                        id=target.id, key=target.key, valid=False
+                    )
+                )
+                continue
+            display = metadata.get(target.id, {})
+            result.append(
+                SubscriptionEnrichmentItem(
+                    id=target.id,
+                    key=target.key,
+                    season=None if sub.type == MediaType.MOVIE.value else sub.season,
+                    title=display.get("title") or sub.name,
+                    original_title=display.get("original_title"),
+                    genres=display.get("genres", []),
+                    library_states=library.get(target.id, {}),
+                    library_pending=target.id in library_pending,
+                    metadata_pending=target.id in metadata_pending,
+                )
+            )
+        return result
+
+    def _query_display_metadata(self, sub) -> dict:
+        """使用媒体详情，而非季名称或日历摘要。"""
+        if (
+            getattr(sub, "media_source", None) not in ("tmdb", "themoviedb")
+            or not getattr(sub, "media_id", None)
+            or sub.type not in (MediaType.TV.value, MediaType.MOVIE.value)
+        ):
+            return {}
+        info = self.chain.tmdb_info(tmdbid=sub.media_id, mtype=MediaType(sub.type))
+        if not isinstance(info, dict):
+            return {}
+        runtimes = info.get("episode_run_time") or [info.get("runtime")]
+        valid = [
+            value
+            for value in runtimes
+            if isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value > 0
+        ]
+        genres = [
+            genre["name"].strip()
+            for genre in info.get("genres", [])
+            if isinstance(genre, dict)
+            and isinstance(genre.get("name"), str)
+            and genre["name"].strip()
+        ]
+        return {
+            "title": info.get("title") or info.get("name"),
+            "original_title": info.get("original_title") or info.get("original_name"),
+            "genres": list(dict.fromkeys(genres)),
+            "runtime": round(statistics.median(valid)) if valid else None,
+        }
+
+    def _collect_display_metadata(
+        self, subs, schedule: bool = True, generation: int | None = None
+    ) -> tuple[dict, set[int]]:
+        return self._collect_enrichment(
+            subs, "metadata", schedule=schedule, generation=generation
+        )
+
+    def _query_library_states(self, sub) -> dict[int, str]:
+        """汇总各媒体服务器及已启用本地媒体库中确认入库的结果。
+
+        宿主的 media_exists 未指定服务器时只返回首个命中结果，不会合并。
+        因此逐一查询已配置且正在运行的服务器，避免某台服务器的部分剧集
+        掩盖其他服务器中的剧集。只有 Emby/Jellyfin 的严格剧集查询能区分
+        未入库和查询失败；Plex、电影查询和本地扫描均无法确认未入库。
+        """
+        try:
+            media_type = MediaType(sub.type)
+        except (TypeError, ValueError):
+            return {}
+        if media_type not in (MediaType.TV, MediaType.MOVIE):
+            return {}
+
+        is_movie = media_type == MediaType.MOVIE
+        if is_movie:
+            episodes = range(0, 1)
+        else:
+            # 订阅的 start_episode 控制下载起始集，不影响媒体库入库判断。
+            # 宿主默认值为 0；即使总集数未知，也不能丢弃已确认入库的剧集。
+            total = getattr(sub, "total_episode", None)
+            episodes = (
+                range(1, total + 1)
+                if (
+                    isinstance(total, int)
+                    and not isinstance(total, bool)
+                    and 0 < total <= _MAX_EPISODES
+                )
+                else range(0)
+            )
+
+        season = getattr(sub, "season", None)
+        season = season if season is not None else 1
+        media = MediaInfo(
+            media_source=getattr(sub, "media_source", None),
+            media_id=str(sub.media_id)
+            if getattr(sub, "media_id", None) is not None
+            else None,
+            type=media_type,
+            title=getattr(sub, "name", None),
+            year=str(sub.year) if getattr(sub, "year", None) is not None else None,
+            season=None if is_movie else season,
+            episode_group=getattr(sub, "episode_group", None),
+        )
+        helper = MediaServerHelper()
+        configs = helper.get_configs()
+        services = helper.get_services()
+        local_enabled = settings.LOCAL_EXISTS_SEARCH
+        absence_known = bool(configs) and not is_movie and not local_enabled
+        found: set[int] = set()
+        for name, config in configs.items():
+            if name not in services:
+                absence_known = False
+                continue
+            if config.type not in ("emby", "jellyfin"):
+                absence_known = False
+            try:
+                existing = self.chain.media_exists(
+                    media,
+                    server=name,
+                    query=_MINIMAL_QUERY,
+                    raise_on_query_failure=not is_movie,
+                )
+            except Exception as exc:
+                # 其他独立来源仍可能确认媒体已入库。
+                logger.warning(f"订阅日历查询媒体库 {name} 失败：{exc}")
+                absence_known = False
+                continue
+            if existing:
+                if is_movie:
+                    return {0: "complete"}
+                found.update(existing.seasons.get(season, ()))
+                if episodes and all(episode in found for episode in episodes):
+                    return dict.fromkeys(found, "complete")
+
+        if local_enabled:
+            # 与 media_exists 不同，公共链式接口 media_files 只查询本地媒体库，
+            # 不经过媒体服务器的首命中分发，并遵循标准命名规则。
+            # 扫描可能跳过不可用存储或不安全路径，因此未命中时仍视为未知。
+            try:
+                files = self.chain.media_files(media)
+                if is_movie and files:
+                    return {0: "complete"}
+                for fileitem in files or ():
+                    meta = MetaInfo(fileitem.basename or "")
+                    file_season = (
+                        meta.begin_season if meta.begin_season is not None else 1
+                    )
+                    if file_season == season:
+                        found.update(meta.episode_list)
+            except Exception as exc:
+                logger.warning(f"订阅日历查询本地媒体库失败：{exc}")
+
+        states = dict.fromkeys(episodes, "none" if absence_known else "unknown")
+        states.update(dict.fromkeys(found, "complete"))
+        return states
+
+    def _collect_enrichment(
+        self,
+        subs,
+        kind: str,
+        *,
+        schedule: bool,
+        generation: int | None,
+        refresh: bool = False,
+    ) -> tuple[dict, set[int]]:
+        """收集已完成的异步任务，至多提交一批数量受限的任务，不等待完成。"""
+        is_library = kind == "library"
+        key_for = self._library_key if is_library else self._metadata_key
+        keys = {sub.id: key_for(sub) for sub in subs}
+        unique = {keys[sub.id]: sub for sub in subs}
+        with self._library_lock:
+            if generation is not None and generation != self._library_generation:
+                return {}, set()
+            cache = self._library_cache if is_library else self._metadata_cache
+            pending = self._library_pending if is_library else self._metadata_pending
+            now = monotonic()
+            if refresh:
+                for key in unique:
+                    cached = cache.get(key)
+                    if cached:
+                        cache[key] = (min(cached[0], now), cached[1], cached[2])
+
+            def store(key, value):
+                if is_library:
+                    self._cache_library_states(key, value, now)
+                else:
+                    cache[key] = (now + (43200 if value else 15), value)
+
+            def harvest():
+                for key, future in list(pending.items()):
+                    if not future.done():
+                        continue
+                    try:
+                        value = future.result()
+                    except Exception as exc:
+                        logger.warning(f"订阅日历{kind}查询失败：{key}，{exc}")
+                        value = {}
+                    store(key, value)
+                    del pending[key]
+
+            harvest()
+            for key, cached in list(cache.items()):
+                if cached[2 if is_library else 0] <= now:
+                    del cache[key]
+            if schedule:
+                for key, sub in unique.items():
+                    cached = cache.get(key)
+                    if key in pending or (cached and cached[0] > now):
+                        continue
+                    if len(pending) >= (4 if is_library else 2):
+                        break
+                    executor = (
+                        self._library_executor
+                        if is_library
+                        else self._metadata_executor
+                    )
+                    if executor is None:
+                        executor = ThreadPoolExecutor(
+                            max_workers=4 if is_library else 2,
+                            thread_name_prefix=f"subcal-{kind}",
+                        )
+                        if is_library:
+                            self._library_executor = executor
+                        else:
+                            self._metadata_executor = executor
+                    query = (
+                        self._query_library_states
+                        if is_library
+                        else self._query_display_metadata
+                    )
+                    try:
+                        pending[key] = executor.submit(query, deepcopy(sub))
+                    except Exception as exc:
+                        logger.warning(
+                            f"订阅日历{kind}查询无法启动：订阅 {sub.id}，{exc}"
+                        )
+                        store(key, {})
+                harvest()
+            result = {id_: cache[key][1] for id_, key in keys.items() if key in cache}
+            outstanding = {
+                id_
+                for id_, key in keys.items()
+                if key in pending or key not in cache or cache[key][0] <= now
+            }
+            return result, outstanding
+
+    def _cache_library_states(self, key, states: dict[int, str], now: float):
+        """持锁保存重试或刷新截止时间、入库状态及旧缓存的最终失效时间。"""
+        previous = self._library_cache.get(key)
+        # 不明确的查询结果不足以替换仍可使用的旧缓存。
+        if states and all(state == "unknown" for state in states.values()):
+            states = {}
+        if not states and previous and previous[1] and previous[2] > now:
+            # 刷新失败后延迟重试，但不延长旧状态的有效期。
+            self._library_cache[key] = (
+                min(now + 15, previous[2]),
+                previous[1],
+                previous[2],
+            )
+        else:
+            expires = now + (self._library_ttl if states else 15)
+            self._library_cache[key] = (
+                expires,
+                states,
+                expires + (self._library_stale_ttl if states else 0),
+            )
+
+    def _collect_library_states(
+        self,
+        subs,
+        refresh: bool = False,
+        *,
+        schedule: bool = True,
+        generation: int | None = None,
+    ) -> tuple[dict[int, dict[int, str]], set[int]]:
+        return self._collect_enrichment(
+            subs, "library", schedule=schedule, generation=generation, refresh=refresh
+        )
 
     @staticmethod
     def compute_median_runtime(cal_items: list[CalendarInfo]):
@@ -1109,11 +1590,21 @@ class SubscribeCal(_PluginBase):
             data = {k: v.model_dump_json() for k, v in d.items()}
             self.save_data(key=key, value=data)
 
-    def get_event_data(self, key: str) -> dict[str, CalendarEvent]:
-        """获取日历事件数据"""
-
-        _data = self.get_data(key=key) or {}
-        return {k: CalendarEvent.model_validate(v) for k, v in _data.items()}
+    def get_event_data(
+        self, key: str, date_range: set[str] | None = None
+    ) -> dict[str, CalendarEvent]:
+        """仅校验请求快照日期范围内所需的已保存事件。"""
+        result = {}
+        for event_id, saved in (self.get_data(key=key) or {}).items():
+            value = json.loads(saved) if isinstance(saved, str) else saved
+            if (
+                date_range is not None
+                and self.format_date_from_dtstart(value.get("dtstart") or "")
+                not in date_range
+            ):
+                continue
+            result[event_id] = CalendarEvent.model_validate(value)
+        return result
 
     def get_or_refresh_events(
         self, keys: list | None = None
