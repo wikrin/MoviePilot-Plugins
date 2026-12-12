@@ -33,12 +33,13 @@
     "name": "订阅日历",
     "description": "为订阅的番剧提供日历订阅功能",
     "labels": "订阅, 日历",
-    "version": "2.0.1",
-    "system_version": ">=3.0.0",
+    "version": "2.1.0",
+    "system_version": ">=3.2.8",
     "icon": "https://raw.githubusercontent.com/wikrin/MoviePilot-Plugins/main/icons/calendar_a.png",
     "author": "wikrin",
     "level": 2,
     "history": {
+      "2.1.0": "- 新增侧栏及入口开关，可查看当天或近期更新。\n- 今日放送新增时间轴和下一次更新倒计时，日程卡片可查看媒体是否已入库。\n- 重做仪表盘，随卡片大小切换列表或海报展示，点击直达当天完整日程。\n- 调整过期事件清理条件，防止误清理未完成的日程。",
       "2.0.1": "改用 Gist 原始文件地址，避免每次同步后订阅链接变化。完善 Gist 同步结果提示",
       "2.0.0": "迁移至 V3 SDK 与模块布局, 增加 Gist 同步功能, 修复移动设备仪表盘组件显示问题"
     }
