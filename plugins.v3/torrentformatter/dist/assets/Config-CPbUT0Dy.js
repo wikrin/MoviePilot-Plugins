@@ -1,0 +1,1 @@
+import{_ as t,a,b as s,c as n}from"./Page-Ccn68eDe.js";const i=Object.assign({inheritAttrs:!1},{__name:"Config",setup(r){return(_,e)=>(a(),t(s,n(_.$attrs,{"start-section":"automation"}),null,16))}});export{i as default};
