@@ -909,7 +909,8 @@ class SubscribeCal(_PluginBase):
 
         try:
             events: dict[str, CalendarEvent] = {}
-            for key in self.keys:
+            # 固定媒体分组顺序，保留组内事件的原有顺序。
+            for key in sorted(self.keys):
                 events.update(self.get_event_data(key=key))
             action = "更新" if self.config.gist_id else "创建"
             logger.info(f"开始{action} GitHub Secret Gist：事件数 {len(events)}")
@@ -1614,7 +1615,8 @@ class SubscribeCal(_PluginBase):
         if not keys:
             self.full_update(cache=True)
             keys = self.keys
-        for key in keys:
+        # 与 Gist 同步保持一致，避免订阅返回顺序变化导致整组移动。
+        for key in sorted(keys):
             events.update(self.get_event_data(key=key))
         return events
 
