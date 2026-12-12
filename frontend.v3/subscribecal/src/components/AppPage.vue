@@ -14,6 +14,7 @@ import {
 } from '../utils/schedule'
 import ScheduleCard from './cards/ScheduleCard.vue'
 import NextScheduleCard from './cards/NextScheduleCard.vue'
+import TodayBroadcastTimeline from './TodayBroadcastTimeline.vue'
 
 const props = defineProps({
   api: Object as PropType<PluginAPI>,
@@ -333,6 +334,7 @@ async function refreshSchedule() {
             </button>
           </div>
         </div>
+        <TodayBroadcastTimeline v-if="isDay && selectedDate === today" :events="baseEvents" :now="now" />
         <div v-if="!isDay" class="overview-list">
           <section
             v-for="group in overviewGroups"
