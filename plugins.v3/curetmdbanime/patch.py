@@ -348,15 +348,34 @@ class MonkeyPatchManager:
         )
 
     def patch_themoviedbmodule(self, func):
+        """在同步、异步识别结果完成剧集组处理后执行修正。"""
+        original_build_media_info_result = TheMovieDbModule._build_media_info_result
+        original_async_build_media_info_result = TheMovieDbModule._async_build_media_info_result
 
-        original_build_media_info_base = TheMovieDbModule._build_media_info_base
-
-        def new_build_media_info_base(instance, info, meta, tmdbid: int | None):
-            mediainfo = original_build_media_info_base(instance, info, meta, tmdbid)
-            func(meta, mediainfo, source="recognition")
+        def correct_result(meta, mediainfo, episode_group):
+            # 剧集组详情加载失败时，宿主仍会返回标准分季，不能据此改写所选组的集号。
+            if not episode_group or episode_group == mediainfo.episode_group:
+                func(meta, mediainfo, source="recognition")
             return mediainfo
 
-        self.patch(TheMovieDbModule, "_build_media_info_base", new_build_media_info_base)
+        def new_build_media_info_result(
+            instance, info, meta, tmdbid: int | None, episode_group, group_seasons
+        ):
+            mediainfo = original_build_media_info_result(
+                instance, info, meta, tmdbid, episode_group, group_seasons
+            )
+            return correct_result(meta, mediainfo, episode_group)
+
+        async def new_async_build_media_info_result(
+            instance, info, meta, tmdbid: int | None, episode_group, group_seasons
+        ):
+            mediainfo = await original_async_build_media_info_result(
+                instance, info, meta, tmdbid, episode_group, group_seasons
+            )
+            return correct_result(meta, mediainfo, episode_group)
+
+        self.patch(TheMovieDbModule, "_build_media_info_result", new_build_media_info_result)
+        self.patch(TheMovieDbModule, "_async_build_media_info_result", new_async_build_media_info_result)
 
     def is_patched(self):
 

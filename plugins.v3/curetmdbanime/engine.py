@@ -1268,6 +1268,8 @@ class MetaCorrectionUseCase:
             return self._skip_decision("资源未解析出集号，跳过季集修正")
 
         context = load_context()
+        if context.mediainfo.episode_group and not context.mediainfo.seasons:
+            return self._skip_decision("缺少所选剧集组的季集信息，跳过季集修正")
         return self.decision_engine.decide(
             release_info=self._build_release_info(meta, parsed_range, context.publish_date),
             show_context=self._build_show_context(context, parsed_range.begin_season),

@@ -205,15 +205,22 @@ class CorrectionService:
 
             def load_context() -> CorrectionContext:
                 nonlocal mediainfo, pubdate
-                if not mediainfo.seasons and (info := self.chain.tmdb_info(mediainfo.tmdb_id, mtype=mediainfo.type)):
-                    mediainfo = MediaInfo(tmdb_info=info)
+                # 精简后的剧集组不能用 tmdb_info 返回的标准分季补齐。
+                if not mediainfo.seasons and not mediainfo.episode_group:
+                    if info := self.chain.tmdb_info(mediainfo.tmdb_id, mtype=mediainfo.type):
+                        mediainfo = MediaInfo(tmdb_info=info)
                 pubdate = self.patch_manager.get_torrent_pubdate(
                     title=resource_title,
                     description=resource_subtitle,
                 )
+                tmdb_mapping = (
+                    {}
+                    if mediainfo.episode_group
+                    else self._load_mapping(self.runtime.base_url, mediainfo.tmdb_id, self.runtime.generation)
+                )
                 return CorrectionContext(
                     mediainfo=mediainfo,
-                    tmdb_mapping=self._load_mapping(self.runtime.base_url, mediainfo.tmdb_id, self.runtime.generation),
+                    tmdb_mapping=tmdb_mapping,
                     publish_date=pubdate,
                 )
 
