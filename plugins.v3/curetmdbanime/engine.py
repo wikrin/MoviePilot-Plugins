@@ -1371,7 +1371,10 @@ class MetaCorrectionUseCase:
     def _single_season_range(meta: MetaBase, *, default_season: int | None = None) -> EpisodeRange | None:
         """仅接受同季、正整数且无断档的范围，不用首尾值填补离散集号。"""
         seasons = meta.season_list
-        if default_season is not None and meta.begin_season is None:
+        # MetaVideo 对省略季号的电视剧也可能写入 S01，只有显式季号才同时计入 total_season。
+        if default_season is not None and (
+            meta.begin_season is None or (meta.begin_season == 1 and meta.total_season == 0)
+        ):
             seasons = [default_season]
         episodes = meta.episode_list
         if len(seasons) != 1 or seasons[0] < 1 or not episodes or episodes[0] < 1:
@@ -1413,9 +1416,14 @@ class MetaCorrectionUseCase:
                 return None
             resource_range = self._single_season_range(resource_meta)
             current_range = self._single_season_range(meta)
+            source_range = self._single_season_range(
+                meta,
+                default_season=resource_range.begin_season if resource_range is not None else None,
+            )
             if (
                 resource_range is None
                 or current_range is None
+                or source_range is None
                 or resource_range.intra_season_length != target_range.intra_season_length
             ):
                 return None
@@ -1438,7 +1446,7 @@ class MetaCorrectionUseCase:
                 end=EpisodePoint(target_season, file_range.end_episode + offset),
             )
             # 当前范围既非原坐标也非历史目标时，不推断额外偏移。
-            if current_range != file_range and current_range != mapped_range:
+            if source_range != file_range and current_range != mapped_range:
                 return None
         except (TypeError, ValueError):
             # 无法解析的历史/原范围不应阻断现有逐文件修正。
