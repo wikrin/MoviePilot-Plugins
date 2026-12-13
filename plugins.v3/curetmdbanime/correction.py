@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
+from dataclasses import dataclass
+from weakref import ref
 
 from app.db.models.downloadhistory import DownloadHistory
 from app.sdk.cache import cached
@@ -16,9 +18,17 @@ from app.sdk.media import MediaInfo, MetaBase
 from .config import CureTMDbAnimeConfig
 from .engine import MetaCorrectionUseCase
 from .history import HistoryStore
-from .models import CorrectionContext
+from .models import CorrectionContext, EpisodeRange
 from .patch import MonkeyPatchManager
 from .runtime import ServiceController, ServiceError, redact
+
+
+@dataclass(frozen=True)
+class _CorrectionSnapshot:
+    owner: ref[MetaBase]
+    context: tuple
+    original: EpisodeRange
+    applied: EpisodeRange
 
 
 class CorrectionService:
@@ -44,6 +54,8 @@ class CorrectionService:
         self._config_provider = config_provider
         self._history_provider = history_provider
         self.use_case = MetaCorrectionUseCase()
+        # MetaBase 不可哈希，且 to_dict() 导出所有实例字段。按对象身份索引，随对象回收。
+        self._snapshots: dict[int, _CorrectionSnapshot] = {}
 
     @property
     def config(self) -> CureTMDbAnimeConfig:
@@ -130,6 +142,17 @@ class CorrectionService:
         except Exception:  # noqa: BLE001 -- 历史写入不能中断识别
             logger.error("无法保存动画修正历史记录，请检查插件数据存储")
 
+    def _correction_source_key(self, meta: MetaBase, mediainfo: MediaInfo) -> tuple:
+        """订阅前 MediaInfo.clear() 会清空季集表，使用稳定的资源和剧集标识。"""
+        return (
+            meta.title,
+            meta.org_string,
+            meta.subtitle,
+            mediainfo.tmdb_id,
+            mediainfo.episode_group,
+            self.runtime.generation,
+        )
+
     def correct_meta(
         self,
         meta: MetaBase,
@@ -161,6 +184,17 @@ class CorrectionService:
                 return meta
             admitted = True
             before = meta.season_episode
+            snapshots = self._snapshots
+            meta_id = id(meta)
+            snapshot = snapshots.get(meta_id)
+            if snapshot and (
+                snapshot.owner() is not meta
+                or downloadhistory is not None
+                or snapshot.context != self._correction_source_key(meta, mediainfo)
+                or snapshot.applied != EpisodeRange.from_meta(meta)
+            ):
+                snapshots.pop(meta_id, None)
+                snapshot = None
             history = history if history is not None else self.history
             resource_title = downloadhistory.torrent_name if downloadhistory is not None else meta.title or ""
             resource_subtitle = (
@@ -187,15 +221,27 @@ class CorrectionService:
                 meta=meta,
                 download_history=downloadhistory,
                 load_context=load_context,
+                source_range=snapshot.original if snapshot else None,
             )
+            current_range = snapshot.applied if snapshot else decision.original_range
+            changed = decision.final_range is not None and decision.final_range != current_range
             source = "torrent_pubdate" if pubdate else source
-            result = "skipped" if decision.skipped else "changed" if decision.changed else "unchanged"
+            result = "skipped" if decision.skipped else "changed" if changed else "unchanged"
             reason = "；".join(decision.reasons)
             if decision.selected_candidate:
                 strategy = decision.selected_candidate.strategy
-            if decision.final_range is not None and decision.changed:
+            if changed:
                 meta.set_season(decision.final_range.season_list)
                 meta.set_episode(decision.final_range.episode_list)
+                if downloadhistory is None and decision.changed:
+                    snapshots[meta_id] = _CorrectionSnapshot(
+                        owner=ref(meta, lambda _: snapshots.pop(meta_id, None)),
+                        context=self._correction_source_key(meta, mediainfo),
+                        original=decision.original_range,
+                        applied=decision.final_range,
+                    )
+                elif snapshot:
+                    snapshots.pop(meta_id, None)
                 logger.info(f"{meta.title}, {reason}")
             return meta
         except Exception as error:  # noqa: BLE001 -- 元数据钩子的错误边界

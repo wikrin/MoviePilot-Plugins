@@ -1225,8 +1225,9 @@ class MetaCorrectionUseCase:
         meta: MetaBase,
         load_context: Callable[[], CorrectionContext],
         download_history: DownloadHistory | None = None,
+        source_range: EpisodeRange | None = None,
     ) -> RangeAdjustmentDecision:
-        """统一处理识别词、历史逐文件对应及范围策略；仅在回退时加载外部上下文。"""
+        """优先处理识别词和下载历史；重复进入时以首次解析的坐标重新决策。"""
         if meta.apply_words and any(" >> " in word and " <> " in word for word in meta.apply_words):
             return self._skip_decision("已应用季集偏移识别词，跳过重复调整")
 
@@ -1243,7 +1244,7 @@ class MetaCorrectionUseCase:
                     reasons=candidate.reasons,
                 )
 
-        parsed_range = EpisodeRange.from_meta(meta)
+        parsed_range = source_range or EpisodeRange.from_meta(meta)
         if parsed_range is None:
             return self._skip_decision("资源未解析出集号，跳过季集修正")
 
