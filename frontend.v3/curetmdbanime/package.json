@@ -9,7 +9,7 @@
     "build:demo": "vue-tsc --noEmit && vite build --mode demo",
     "preview": "vite preview --mode demo",
     "test": "vitest run --config vitest.config.js",
-    "test:federation": "node checks/federation-smoke.mjs"
+    "test:federation": "node ../../tests/v3/curetmdbanime/frontend/federation-smoke.mjs"
   },
   "dependencies": {
     "vue": "^3.5.13",

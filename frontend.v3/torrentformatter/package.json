@@ -8,7 +8,8 @@
     "build": "vite build",
     "build:demo": "vite build --mode demo",
     "preview": "vite preview --mode demo",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "test:v3": "node --test ../../tests/v3/torrentformatter/frontend/*.test.mjs"
   },
   "dependencies": {
     "@vueuse/core": "^12.4.0",
