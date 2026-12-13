@@ -312,6 +312,9 @@ class RangeDecisionEngine:
         :param candidate: 待评估候选
         :return: 唯一决定性冲突原因；没有冲突时返回 None
         """
+        if candidate.strategy != self._KEEP_ORIGINAL_STRATEGY and show_context.tmdb_mapping:
+            if conflict := self._explicit_mapping_conflict(show_context, candidate):
+                return conflict
         if not candidate.changed:
             return None
 
@@ -469,44 +472,30 @@ class RangeDecisionEngine:
         if not show_context.tmdb_mapping or original_range.intra_season_length is None:
             return ()
 
-        candidates: list[AdjustmentCandidate] = []
-        original_points = original_range.expand_original_points()
-        if original_points:
-            mapped_points = tuple(show_context.tmdb_mapping.get(point) for point in original_points)
-            if all(point is not None for point in mapped_points):
-                target_points = tuple(point for point in mapped_points if point is not None)
-                candidates.append(
-                    self._build_candidate(
-                        original_range=original_range,
-                        target_range=EpisodeRange(
-                            begin=target_points[0],
-                            end=target_points[-1],
-                        ),
-                        strategy=self._EXPLICIT_MAPPING_STRATEGY,
-                        strategy_name="显式逐集映射",
-                        reason_summary="命中完整逐集映射",
-                        detail=f"命中映射集数={len(mapped_points)}",
-                    )
-                )
+        mapping = show_context.tmdb_mapping
+        mapped_begin = mapping.get(original_range.begin)
+        if mapped_begin is None:
+            return ()
 
-        mapped_begin = show_context.tmdb_mapping.get(original_range.begin)
-        if mapped_begin is not None:
-            inferred_end = EpisodePoint(
-                season=mapped_begin.season,
-                episode=mapped_begin.episode + original_range.intra_season_length - 1,
-            )
-            candidates.append(
-                self._build_candidate(
-                    original_range=original_range,
-                    target_range=EpisodeRange(begin=mapped_begin, end=inferred_end),
-                    strategy=self._EXPLICIT_MAPPING_STRATEGY,
-                    strategy_name="显式逐集映射",
-                    reason_summary="仅命中起点映射, 按范围长度推导终点",
-                    detail=f"范围长度={original_range.intra_season_length}",
-                )
-            )
-
-        return tuple(candidates)
+        # 完整映射只生成一个候选。推导和完整映射都在统一校验中逐点核对。
+        length = original_range.intra_season_length
+        complete = all(point in mapping for point in original_range.expand_original_points())
+        if complete:
+            mapped_end = mapping[original_range.end]
+            if (mapped_end.season, mapped_end.episode) < (mapped_begin.season, mapped_begin.episode):
+                return ()
+        else:
+            mapped_end = EpisodePoint(mapped_begin.season, mapped_begin.episode + length - 1)
+        return (
+            self._build_candidate(
+                original_range=original_range,
+                target_range=EpisodeRange(begin=mapped_begin, end=mapped_end),
+                strategy=self._EXPLICIT_MAPPING_STRATEGY,
+                strategy_name="显式逐集映射",
+                reason_summary="命中完整逐集映射" if complete else "命中起点映射，按范围长度推导终点",
+                detail=f"命中映射集数={length}" if complete else f"范围长度={length}",
+            ),
+        )
 
     def _generate_absolute_episode_candidates(
         self,
@@ -960,6 +949,36 @@ class RangeDecisionEngine:
             facts.append("缺少发布时间")
 
         return f"保持原始范围 {original_range.format()}：{'，且'.join(facts)}，无法形成唯一改写目标。"
+
+    @staticmethod
+    def _explicit_mapping_conflict(
+        show_context: ShowContext,
+        candidate: AdjustmentCandidate,
+    ) -> str | None:
+        """按源集偏移核对所有已知映射，跨季目标使用作品的累计集序。"""
+        original_range = candidate.original_range
+        target_range = candidate.target_range
+        if not original_range.is_same_season:
+            return None
+
+        target_points = show_context.expand_target_points(target_range) if not target_range.is_same_season else ()
+        for offset, source_point in enumerate(original_range.expand_original_points()):
+            mapped_point = show_context.tmdb_mapping.get(source_point)
+            if mapped_point is None:
+                continue
+            if target_range.is_same_season:
+                matches = (
+                    mapped_point.season == target_range.begin_season
+                    and mapped_point.episode == target_range.begin_episode + offset <= target_range.end_episode
+                )
+            else:
+                matches = offset < len(target_points) and mapped_point == target_points[offset]
+            if not matches:
+                return (
+                    f"候选目标 {target_range.format()} 与显式映射冲突："
+                    f"{source_point.format()} 应映射为 {mapped_point.format()}。"
+                )
+        return None
 
     def _check_contradictions(
         self,
