@@ -124,14 +124,12 @@ class RangeDecisionEngine:
         candidates: list[AdjustmentCandidate] | None = None,
     ) -> RangeAdjustmentDecision:
         original_range = release_info.parsed_range
-        if original_range is None:
-            raise ValueError("release_info.parsed_range 不能为空")
 
         logger.debug(
             "%s [决策开始] 原始=%s 发布时间=%s",
             release_info.title,
             original_range.format(),
-            release_info.release_date.isoformat() if release_info.release_date else "未知",
+            release_info.publish_date.isoformat() if release_info.publish_date else "未知",
         )
 
         evaluated_candidates: list[AdjustmentCandidate] = []
@@ -329,7 +327,7 @@ class RangeDecisionEngine:
                 return (
                     f"目标={candidate.target_range.format()} 的播出窗口与标题年份"
                     f"({release_info.year or '未知'})和发布时间"
-                    f"({release_info.release_date.isoformat() if release_info.release_date else '未知'})均冲突"
+                    f"({release_info.publish_date.isoformat() if release_info.publish_date else '未知'})均冲突"
                 )
             return None
 
@@ -357,10 +355,6 @@ class RangeDecisionEngine:
         :param show_context: 剧集上下文
         :return: 当前策略生成的候选集合
         """
-        original_range = release_info.parsed_range
-        if original_range is None:
-            return ()
-
         generators = {
             self._EXPLICIT_MAPPING_STRATEGY: self._generate_explicit_mapping_candidates,
             self._NORMALIZE_EPISODE_RANGE_STRATEGY: self._generate_normalize_episode_range_candidates,
@@ -372,7 +366,7 @@ class RangeDecisionEngine:
         generator = generators.get(strategy)
         if generator is None:
             return ()
-        return generator(release_info, show_context, original_range)
+        return generator(release_info, show_context, release_info.parsed_range)
 
     def _build_candidate(
         self,
@@ -411,11 +405,9 @@ class RangeDecisionEngine:
         self,
         release_info: ReleaseInfo,
         show_context: ShowContext,
-    ) -> EpisodeRange | None:
-        """复现归一化候选目标，供生成与引擎内在证据评估共用。"""
-        if not (episode_range := release_info.parsed_range):
-            return None
-
+    ) -> EpisodeRange:
+        """根据资源范围和剧集累计坐标计算归一化目标。"""
+        episode_range = release_info.parsed_range
         if episode_range.is_single:
             return episode_range
 
@@ -453,7 +445,7 @@ class RangeDecisionEngine:
     ) -> tuple[AdjustmentCandidate, ...]:
         """根据剧集上下文与发布习惯收敛原始范围。"""
         normalized_range = self._normalize_episode_range_target(release_info, show_context)
-        if normalized_range is None or normalized_range == original_range:
+        if normalized_range == original_range:
             return ()
         return (
             self._build_candidate(
@@ -474,13 +466,13 @@ class RangeDecisionEngine:
         original_range: EpisodeRange,
     ) -> tuple[AdjustmentCandidate, ...]:
         """使用外部 TMDB 逐集映射生成候选。"""
-        if not release_info.tmdb_mapping or original_range.intra_season_length is None:
+        if not show_context.tmdb_mapping or original_range.intra_season_length is None:
             return ()
 
         candidates: list[AdjustmentCandidate] = []
         original_points = original_range.expand_original_points()
         if original_points:
-            mapped_points = tuple(release_info.tmdb_mapping.get(point) for point in original_points)
+            mapped_points = tuple(show_context.tmdb_mapping.get(point) for point in original_points)
             if all(point is not None for point in mapped_points):
                 target_points = tuple(point for point in mapped_points if point is not None)
                 candidates.append(
@@ -497,7 +489,7 @@ class RangeDecisionEngine:
                     )
                 )
 
-        mapped_begin = release_info.tmdb_mapping.get(original_range.begin)
+        mapped_begin = show_context.tmdb_mapping.get(original_range.begin)
         if mapped_begin is not None:
             inferred_end = EpisodePoint(
                 season=mapped_begin.season,
@@ -571,9 +563,9 @@ class RangeDecisionEngine:
         end_index = begin_index + original_range.intra_season_length - 1
         candidates: list[AdjustmentCandidate] = []
         eligible_cycles = show_context.production_cycles
-        if release_info.release_date is not None:
+        if release_info.publish_date is not None:
             matched_cycle, _ = self._find_cycle_by_release_date(
-                release_info.release_date,
+                release_info.publish_date,
                 show_context,
             )
             if matched_cycle is not None:
@@ -612,13 +604,13 @@ class RangeDecisionEngine:
             or original_range.intra_season_length is None
             or not original_range.is_same_season
             or original_range.begin_season != 1
-            or release_info.release_date is None
+            or release_info.publish_date is None
             or self.__looks_like_batch_release(original_range, release_info)
         ):
             return ()
 
         matched_cycle, matched_by_exact_window = self._find_cycle_by_release_date(
-            release_info.release_date,
+            release_info.publish_date,
             show_context,
         )
         if matched_cycle is None or not matched_cycle.points:
@@ -716,7 +708,7 @@ class RangeDecisionEngine:
         :param matched_season_episodes: 主程序返回的逐集信息
         :return: 发现目标集晚于资源发布日期时返回第一条冲突说明
         """
-        release_date = release_info.release_date
+        release_date = release_info.publish_date
         if release_date is None:
             return None
 
@@ -827,7 +819,7 @@ class RangeDecisionEngine:
             return f"制作周期候选没有完整落入已知周期: 策略={candidate.strategy_name}，目标={target_range.format()}"
 
         # 发布时间下限检查：资源发布日期不应显著早于目标周期开播日
-        release_date = release_info.release_date
+        release_date = release_info.publish_date
         if (
             release_date is not None
             and cycle is not None
@@ -888,11 +880,11 @@ class RangeDecisionEngine:
             )
             if cycle is not None and cycle.start_date is not None:
                 match_description = (
-                    f"发布时间 {release_info.release_date.isoformat()} "
+                    f"发布时间 {release_info.publish_date.isoformat()} "
                     f"{match_description}（始于 {cycle.start_date.isoformat()}）"
                 )
-            elif release_info.release_date is not None:
-                match_description = f"发布时间 {release_info.release_date.isoformat()} {match_description}"
+            elif release_info.publish_date is not None:
+                match_description = f"发布时间 {release_info.publish_date.isoformat()} {match_description}"
             return f"按播出窗口改写：{match_description}，{original_range.format()} 调整为 {target_range.format()}。"
 
         if candidate.strategy == self._ABSOLUTE_EPISODE_STRATEGY:
@@ -955,7 +947,7 @@ class RangeDecisionEngine:
             )
 
         facts: list[str] = []
-        facts.append("外部映射为空" if not release_info.tmdb_mapping else "外部映射未覆盖完整范围")
+        facts.append("外部映射为空" if not show_context.tmdb_mapping else "外部映射未覆盖完整范围")
         known_max_episode = show_context.known_max_episode_for_original(original_range.begin_season)
         if known_max_episode is not None and original_range.begin_episode <= known_max_episode:
             facts.append(
@@ -964,7 +956,7 @@ class RangeDecisionEngine:
             )
         elif known_max_episode is not None:
             facts.append(f"原始集号超过 S{original_range.begin_season:02d} 已知上限，但累计集序无法唯一定位")
-        elif self.assume_season_by_window and release_info.release_date is None:
+        elif self.assume_season_by_window and release_info.publish_date is None:
             facts.append("缺少发布时间")
 
         return f"保持原始范围 {original_range.format()}：{'，且'.join(facts)}，无法形成唯一改写目标。"
@@ -1007,7 +999,7 @@ class RangeDecisionEngine:
             candidate.changed
             and candidate.strategy == "season_by_window"
             and candidate.original_range.begin_episode <= 3
-            and not release_info.tmdb_mapping
+            and not show_context.tmdb_mapping
         ):
             reasons.append("低位集号在无显式映射时不允许仅凭播出窗口改季")
 
@@ -1086,11 +1078,11 @@ class RangeDecisionEngine:
         )
 
         # 结合发布时间进一步判断合理性
-        if release_info.release_date is not None and show_context.last_air_date is not None:
-            days_diff = (release_info.release_date - show_context.last_air_date).days
+        if release_info.publish_date is not None and show_context.last_air_date is not None:
+            days_diff = (release_info.publish_date - show_context.last_air_date).days
             if days_diff < 0:
                 reasons.append(
-                    f"资源发布日期({release_info.release_date.isoformat()})早于最后播出日期"
+                    f"资源发布日期({release_info.publish_date.isoformat()})早于最后播出日期"
                     f"({show_context.last_air_date.isoformat()})，但集号却更高，存在时间矛盾"
                 )
             elif days_diff < 7 and exceed_amount > 1:
@@ -1168,7 +1160,7 @@ class RangeDecisionEngine:
         :param cycle: 目标周期
         :return: 匹配返回 1, 冲突返回 -1, 中性返回 0
         """
-        release_date = release_info.release_date
+        release_date = release_info.publish_date
         if release_date is None or cycle is None:
             return 0
         if cycle.contains_date(release_date):
@@ -1235,21 +1227,10 @@ class MetaCorrectionUseCase:
         download_history: DownloadHistory | None = None,
     ) -> RangeAdjustmentDecision:
         """统一处理识别词、历史逐文件对应及范围策略；仅在回退时加载外部上下文。"""
-        skip_reason = None
         if meta.apply_words and any(" >> " in word and " <> " in word for word in meta.apply_words):
-            skip_reason = "已应用季集偏移识别词，跳过重复调整"
-        elif not meta.episode_list:
-            skip_reason = "资源未解析出集号，跳过季集修正"
-        if skip_reason:
-            return RangeAdjustmentDecision(
-                original_range=None,
-                final_range=None,
-                selected_candidate=None,
-                reasons=(skip_reason,),
-                skipped=True,
-            )
+            return self._skip_decision("已应用季集偏移识别词，跳过重复调整")
 
-        if download_history is not None:
+        if download_history is not None and meta.episode_list:
             candidate = self._download_history_candidate(meta, download_history)
             if candidate is not None:
                 # 历史目标是下载时快照，不再用当前 TMDB 数据重新校验季集存在性。
@@ -1262,20 +1243,44 @@ class MetaCorrectionUseCase:
                     reasons=candidate.reasons,
                 )
 
+        parsed_range = EpisodeRange.from_meta(meta)
+        if parsed_range is None:
+            return self._skip_decision("资源未解析出集号，跳过季集修正")
+
         context = load_context()
-        mediainfo = context.mediainfo
-        release_info = ReleaseInfo(
-            title=meta.title,
-            year=int(meta.year) if meta.year else None,
-            parsed_range=EpisodeRange.from_meta_fields(
-                seasons=meta.season_list,
-                episodes=meta.episode_list,
-            ),
-            publish_date=self._normalize_publish_date(context.publish_date),
-            source="torrent_pubdate" if context.publish_date else None,
-            tmdb_mapping=self._normalize_mapping(context.tmdb_mapping),
+        return self.decision_engine.decide(
+            release_info=self._build_release_info(meta, parsed_range, context.publish_date),
+            show_context=self._build_show_context(context, parsed_range.begin_season),
         )
 
+    @staticmethod
+    def _skip_decision(reason: str) -> RangeAdjustmentDecision:
+        """记录未进入范围决策的原因。"""
+        return RangeAdjustmentDecision(
+            original_range=None,
+            final_range=None,
+            selected_candidate=None,
+            reasons=(reason,),
+            skipped=True,
+        )
+
+    def _build_release_info(
+        self,
+        meta: MetaBase,
+        parsed_range: EpisodeRange,
+        publish_date: date | datetime | str | None,
+    ) -> ReleaseInfo:
+        """将宿主资源信息转换为决策使用的标题、范围和日期。"""
+        return ReleaseInfo(
+            title=meta.title,
+            parsed_range=parsed_range,
+            year=int(meta.year) if meta.year else None,
+            publish_date=self._normalize_publish_date(publish_date),
+        )
+
+    def _build_show_context(self, context: CorrectionContext, original_season: int) -> ShowContext:
+        """构造作品的季集坐标、映射和播出周期，仅在原季缺失时加载逐集日期。"""
+        mediainfo = context.mediainfo
         season_episodes = {season: episodes for season, episodes in mediainfo.seasons.items() if season > 0}
         existing_points = [
             EpisodePoint(season=season, episode=episode)
@@ -1284,9 +1289,7 @@ class MetaCorrectionUseCase:
         ]
         point_to_absolute = {point: idx for idx, point in enumerate(existing_points, start=1)}
         absolute_to_point = {idx: point for point, idx in point_to_absolute.items()}
-        needs_cycle_inference = (
-            release_info.parsed_range is not None and release_info.parsed_range.begin_season not in season_episodes
-        )
+        needs_cycle_inference = original_season not in season_episodes
 
         def parse_tmdb_episode(raw: object) -> tuple[EpisodePoint | None, date | None]:
             if not isinstance(raw, dict):
@@ -1348,9 +1351,10 @@ class MetaCorrectionUseCase:
                 )
             )
 
-        show_context = ShowContext(
+        return ShowContext(
             tmdbid=mediainfo.tmdb_id,
             group_id=mediainfo.episode_group,
+            tmdb_mapping=self._normalize_mapping(context.tmdb_mapping),
             existing_points=frozenset(existing_points),
             season_episodes=season_episodes,
             point_to_absolute=point_to_absolute,
@@ -1361,11 +1365,6 @@ class MetaCorrectionUseCase:
             last_air_date=last_air_date,
             next_air_date=next_air_date,
             count_finalized=self.count_finalized_resolver(mediainfo),
-        )
-
-        return self.decision_engine.decide(
-            release_info=release_info,
-            show_context=show_context,
         )
 
     @staticmethod

@@ -108,6 +108,7 @@ class EpisodeRange:
         """
         输出写回 `MetaBase.set_episode()` 所需的集列表
         """
+        # 按常见单季范围展开，不表达跨季集号回落
         return list(range(self.begin_episode, self.end_episode + 1))
 
     @property
@@ -261,31 +262,14 @@ class CorrectionContext:
     publish_date: date | datetime | str | None = None
 
 
-@dataclass
+@dataclass(frozen=True)
 class ReleaseInfo:
-    """发布条目基础信息，承载原始范围、发布时间和外部映射输入"""
+    """参与季集决策的资源信息。"""
 
-    # 发布条目标题
     title: str
-    # 发布条目年份
+    parsed_range: EpisodeRange
     year: int | None = None
-    # 从标题等信息解析出的当前有效范围
-    parsed_range: EpisodeRange | None = None
-    # 发布日期
     publish_date: date | None = None
-    # 发布来源标识
-    source: str | None = None
-    # TMDB 季集映射表
-    tmdb_mapping: dict[EpisodePoint, EpisodePoint] = field(default_factory=dict)
-
-    @property
-    def release_date(self) -> date | None:
-        """
-        暴露统一的发布时间语义
-
-        :return: 归一化后的发布日期
-        """
-        return self.publish_date
 
 
 @dataclass
@@ -383,6 +367,8 @@ class ShowContext:
     next_air_date: date | None = None
     # 集数是否已最终确定
     count_finalized: bool = False
+    # 作品的原始季集点到目标季集点的映射
+    tmdb_mapping: dict[EpisodePoint, EpisodePoint] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """
