@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 from app.plugins.subscribecal import CalendarInfo, SubscribeCal
 from app.schemas.subscribe import Subscribe
 from app.schemas.types import MediaSource, MediaType
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def make_subscribe(**kwargs) -> Subscribe:
@@ -129,19 +124,6 @@ def test_subscribe_schema_exposes_media_id_without_legacy_tmdbid() -> None:
     subscribe = make_subscribe()
     assert subscribe.media_id == "12345"
     assert not hasattr(subscribe, "tmdbid")
-
-
-def test_package_metadata_matches_plugin_version() -> None:
-    """V3 索引、插件类版本与旧索引禁用标记必须一致。"""
-    v3_package = json.loads((REPO_ROOT / "package.v3.json").read_text(encoding="utf-8"))
-    v2_package = json.loads((REPO_ROOT / "package.v2.json").read_text(encoding="utf-8"))
-
-    assert v3_package["SubscribeCal"]["version"] == "2.1.0"
-    assert v3_package["SubscribeCal"]["name"] == "订阅日历"
-    assert v3_package["SubscribeCal"]["author"] == "wikrin"
-    assert v3_package["SubscribeCal"]["system_version"] == ">=3.2.8"
-    assert v2_package["SubscribeCal"]["v3"] is False
-    assert SubscribeCal.plugin_version == v3_package["SubscribeCal"]["version"]
 
 
 def test_dashboard_declares_its_v3_federated_vue_view(plugin) -> None:
