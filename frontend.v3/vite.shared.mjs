@@ -1,4 +1,10 @@
-// 依赖由各插件从自己的 node_modules 导入，保留独立安装和版本。
+// 依赖从各插件自己的 node_modules 导入，以保留独立安装和版本。
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const repositoryRoot = fileURLToPath(new URL('../', import.meta.url))
+
+// 按开发、演示或发布模式生成独立页面或 V3 联邦配置。
 export function createPluginConfig({ vue, federation, name, exposes, shareVuetifyStyles = false, standalonePlugins = [] }) {
   return ({ command, mode }) => {
     const standalone = command === 'serve' || mode === 'demo'
@@ -30,8 +36,12 @@ export function createPluginConfig({ vue, federation, name, exposes, shareVuetif
         target: 'esnext',
         minify: 'esbuild',
         cssCodeSplit: true,
-        outDir: standalone ? 'dist-demo' : 'dist',
-        // 联邦插件自行生成入口，发布构建不引入独立演示壳。
+        // 演示产物写入当前工作目录的 dist-demo；发布产物写入 plugins.v3/<插件名>/dist，并清空旧文件。
+        outDir: standalone
+          ? path.join(process.cwd(), 'dist-demo')
+          : path.join(repositoryRoot, 'plugins.v3', name.toLowerCase(), 'dist'),
+        emptyOutDir: true,
+        // 联邦插件自行生成入口；发布构建不包含独立演示页面。
         rollupOptions: { input: standalone ? 'index.html' : [] },
       },
       css: {
@@ -55,7 +65,7 @@ export function createPluginConfig({ vue, federation, name, exposes, shareVuetif
                   {
                     postcssPlugin: 'vuetify-filter',
                     Root(root) {
-                      // 只过滤依赖级样式，保留插件自己的 .v-* 深度定制。
+                      // 仅过滤 Vuetify 依赖样式，保留插件自身的 .v-* 定制。
                       const source = (root.source?.input?.file || '').replaceAll('\\', '/')
                       if (!source.includes('node_modules/vuetify/')) return
                       root.walkRules(rule => {

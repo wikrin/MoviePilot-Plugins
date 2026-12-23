@@ -37,8 +37,8 @@ https://github.com/wikrin/MoviePilot-Plugins/
 | `yarn dev` | 启动独立开发页，不启用模块联邦 |
 | `yarn build:demo` | 构建独立页面到 `dist-demo/`，保留页面所需的 Vue、Vuetify 和样式 |
 | `yarn preview` | 预览 `dist-demo/` |
-| `yarn build` | 只构建联邦入口、暴露组件及其依赖到 `dist/`，共享依赖由宿主提供 |
+| `yarn build` | 只构建联邦入口、暴露组件及其依赖到 `plugins.v3/<插件目录>/dist/`，共享依赖由宿主提供 |
 
 CureTMDbAnime 的独立页目前仍为使用提示，实际配置组件需通过宿主加载。
 
-在仓库根目录执行 `bash finalize-dist.sh build frontend.v3/<插件目录>` 发布到对应的 `plugins.v3/<插件目录>/dist/`，不会发布 `dist-demo/`。联邦发布仍需保留完整的 `assets/`，不能按 `index-*` 或旧联邦前缀裁剪文件。
+V2 和 V3 都在对应前端目录执行 `yarn build`，构建结果直接发布到对应的 `plugins.v2/<插件目录>/dist/` 或 `plugins.v3/<插件目录>/dist/`。V3 联邦发布保留完整的 `assets/`，不会发布 `dist-demo/`。

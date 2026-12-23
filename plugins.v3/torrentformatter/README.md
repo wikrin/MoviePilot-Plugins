@@ -14,7 +14,7 @@
 
 模块联邦使用 `@module-federation/vite`，导出 `./Config` 和 `./Page`，发布入口保持为 `dist/assets/remoteEntry.js`。Vue、Vuetify 及其样式由宿主共享，Vue 使用单例，避免插件与宿主使用不同的 Vue 实例。
 
-在仓库根目录运行 `bash finalize-dist.sh build frontend.v3/torrentformatter`，构建结果会发布到 `plugins.v3/torrentformatter/dist`。新运行时需要完整的 `assets` 目录，不能再按 OriginJS 的 `__federation_*` 文件名前缀裁剪资源。
+在 `frontend.v3/torrentformatter` 目录运行 `yarn build`，构建结果会直接发布到 `plugins.v3/torrentformatter/dist`。新运行时需要完整的 `assets` 目录，不能按 OriginJS 的 `__federation_*` 文件名前缀裁剪资源。
 
 在 `frontend.v3/torrentformatter` 中运行 `yarn dev` 启动独立开发壳；`yarn build:demo` 构建到 `dist-demo/`，再用 `yarn preview` 预览。独立页面包含自身所需的 Vue、Vuetify 和样式，不启用模块联邦；`yarn build` 只生成供宿主加载的联邦资源，不包含演示页面和演示 API。
 

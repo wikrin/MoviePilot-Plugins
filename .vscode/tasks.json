@@ -3,15 +3,15 @@
   "tasks": [
     {
       "label": "Plugin-Frontebd Build",
-      "type": "shell",
-      "command": "./finalize-dist.sh",
+      "type": "process",
+      "command": "node",
       "args": [
-        "build"
+        ".vscode/plugin-task.mjs",
+        "build",
+        "${relativeFile}"
       ],
       "options": {
-        "env": {
-          "PLUGIN_PATH": "${fileDirname}"
-        }
+        "cwd": "${workspaceFolder}"
       },
       "group": {
         "kind": "build",
@@ -27,15 +27,15 @@
     },
     {
       "label": "Plugin-Frontebd Dev",
-      "type": "shell",
-      "command": "./finalize-dist.sh",
+      "type": "process",
+      "command": "node",
       "args": [
-        "dev"
+        ".vscode/plugin-task.mjs",
+        "dev",
+        "${relativeFile}"
       ],
       "options": {
-        "env": {
-          "PLUGIN_PATH": "${fileDirname}"
-        }
+        "cwd": "${workspaceFolder}"
       },
       "group": {
         "kind": "test",

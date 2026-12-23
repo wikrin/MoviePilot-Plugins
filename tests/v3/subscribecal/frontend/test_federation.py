@@ -1,17 +1,32 @@
 """生产联邦入口公开的配置、仪表盘和日程页面在浏览器宿主中工作。"""
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 pytest_plugins = ("tests.v3.federation",)
+
+
+def _assert_published_style(page, component):
+    """校验宿主加载了本次发布的组件样式，且浏览器已解析出 CSS 规则。"""
+    root = Path(__file__).resolve().parents[4]
+    assets = root / "plugins.v3/subscribecal/dist/assets"
+    styles = list(assets.glob(f"{component}-*.css"))
+    assert len(styles) == 1, styles
+    page.wait_for_function(
+        """path => Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some(
+          link => link.href === new URL(path, location.origin).href && link.sheet?.cssRules.length > 0
+        )""",
+        arg="/" + styles[0].relative_to(root).as_posix(),
+    )
+
 
 def test_published_remote_exposes_and_styles_all_host_components(federation_host):
     result = federation_host.exposed("subscribecal", ["Config", "Dashboard", "AppPage"])
     assert result["names"] == {"Config": "Config", "Dashboard": "Dashboard", "AppPage": "AppPage"}
     assert all(value == "function" for value in result["setups"].values())
     assert result["moduleCount"] == 3
-    assert any("Config-DD83dRUw.css" in path for path in result["styles"])
-    assert any("Dashboard-BkZQUYqo.css" in path for path in result["styles"])
-    assert any("AppPage-DSBzgpB8.css" in path for path in result["styles"])
+    for component in ("Config", "Dashboard", "AppPage"):
+        _assert_published_style(federation_host.page, component)
 
 
 def _today_event():
@@ -62,4 +77,4 @@ def test_remote_dashboard_and_app_page_render_the_host_schedule_and_filters(fede
     page.get_by_role("button", name="清除筛选").click()
     assert page.locator(".schedule-card .title").inner_text() == "浏览器验收剧集"
     assert page.evaluate("window.__federationTest.calls.length") == calls_before_filter
-    assert any("AppPage-DSBzgpB8.css" in href for href in page.locator('link[rel="stylesheet"]').evaluate_all("links => links.map(link => link.href)"))
+    _assert_published_style(page, "AppPage")

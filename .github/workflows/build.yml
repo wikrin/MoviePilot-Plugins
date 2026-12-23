@@ -109,12 +109,11 @@ jobs:
             echo "::endgroup::"
           done
 
-      - name: Build Plugins with Finalizer
+      - name: Build Plugins
         run: |
-          chmod +x finalize-dist.sh
           for full_path in ${PLUGIN_PATHS//,/ }; do
             echo "::group::🛠️ Building plugin: $full_path"
-            ./finalize-dist.sh "build" "$full_path" || { echo "❌ Build failed: $full_path"; exit 1; }
+            (cd "$full_path" && yarn build) || { echo "❌ Build failed: $full_path"; exit 1; }
             echo "✅ Built: $full_path"
             echo "::endgroup::"
           done
